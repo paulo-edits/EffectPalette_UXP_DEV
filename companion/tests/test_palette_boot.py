@@ -166,6 +166,20 @@ class PaletteBootTests(unittest.TestCase):
         self._settle(0.1)
         self.assertFalse(window.isVisible())
 
+    def test_general_animations_switch_reaches_the_palette_live(self):
+        from unittest import mock
+        with mock.patch.object(app, "save_app_preferences") as save:  # never the real settings file
+            original = self.palette.animations_enabled
+            try:
+                self.palette.general_settings.set_animations(not original)
+                self._settle(0.05)
+                save.assert_called_once()
+                self.assertEqual(self.palette.animations_enabled, not original)
+                theme = self.palette.window.property("themeProbe")
+                self.assertEqual(theme.property("animationsEnabled"), not original)
+            finally:
+                self.palette.general_settings.set_animations(original)
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()

@@ -62,6 +62,10 @@ class QmlPaletteHost(QtCore.QObject):
         if self._translator is not None:
             self._translator.retranslateChanged.emit()
 
+    def set_animations_enabled(self, enabled: bool) -> None:
+        """Both windows share metrics, so one call switches every animation."""
+        self._metrics.set_animations_enabled(enabled)
+
     def load_app_window(self, context: dict | None = None):
         """Load AppWindow.qml into the palette's engine: one engine, one Theme, one i18n.
 
@@ -166,9 +170,16 @@ class PaletteMetrics(QtCore.QObject):
     def openAnimationMs(self) -> int:
         return self._open_animation_ms
 
-    @QtCore.Property(bool, constant=True)
+    animationsEnabledChanged = QtCore.Signal()
+
+    @QtCore.Property(bool, notify=animationsEnabledChanged)
     def animationsEnabled(self) -> bool:
         return self._animations_enabled
+
+    def set_animations_enabled(self, enabled: bool) -> None:
+        if bool(enabled) != self._animations_enabled:
+            self._animations_enabled = bool(enabled)
+            self.animationsEnabledChanged.emit()
 
     @QtCore.Slot(str, result=str)
     def accentFor(self, kind: str) -> str:

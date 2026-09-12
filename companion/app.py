@@ -28,6 +28,7 @@ from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
+from settings_view_models import GeneralSettingsViewModel
 from window_chrome import ChromeMetrics, WindowChrome
 
 try:
@@ -346,6 +347,20 @@ STRINGS: dict[str, dict[str, str]] = {
                                  "pt": "Verifica se o FX.palette alcança o Premiere, e como corrigir o que falhar."},
     "section_coming_soon": {"en": "This section arrives in a later step.", "pt": "Esta seção chega em uma próxima etapa."},
     "tray_app_window_preview": {"en": "App window (preview)", "pt": "Janela do app (prévia)"},
+    "settings_language": {"en": "Language", "pt": "Idioma"},
+    "settings_animations": {"en": "Interface animations", "pt": "Animações da interface"},
+    "settings_animations_hint": {"en": "Slides, fades and the moving selection",
+                                 "pt": "Deslizes, esmaecimentos e a seleção que se move"},
+    "settings_easing": {"en": "Reconstruct preset easing", "pt": "Recriar o easing dos presets"},
+    "settings_easing_hint": {"en": "More faithful keyframe curves, slightly slower",
+                             "pt": "Curvas de keyframe mais fiéis, um pouco mais lento"},
+    "settings_startup": {"en": "Start with Windows", "pt": "Iniciar com o Windows"},
+    "settings_startup_failed": {"en": "Windows didn't allow this change.",
+                                "pt": "O Windows não permitiu esta mudança."},
+    "settings_palette_shortcut": {"en": "Open the palette", "pt": "Abrir a paleta"},
+    "settings_palette_shortcut_hint": {"en": "Global shortcut, works over Premiere",
+                                       "pt": "Atalho global, funciona sobre o Premiere"},
+    "settings_quit_shortcut": {"en": "Quit FX.palette", "pt": "Encerrar o FX.palette"},
     # Result-row type badges
     "type_effect": {"en": "Effect", "pt": "Efeito"},
     "type_preset": {"en": "Preset", "pt": "Preset"},
@@ -3344,6 +3359,41 @@ class AppQueryServices:
         return tr(key, **kwargs)
 
 
+class AppSettingsServices:
+    """The app window's view-models reach settings and the running app only through this."""
+
+    def __init__(self, palette):
+        self.palette = palette
+
+    def current_language(self) -> str:
+        return CURRENT_LANGUAGE
+
+    def set_language(self, code: str) -> None:
+        set_language(code)
+        self.palette.on_language_changed()
+        tray = getattr(self.palette, "tray", None)
+        if tray is not None:
+            tray.refresh_menu()
+
+    def load_preferences(self) -> dict:
+        return load_app_preferences()
+
+    def save_preferences(self, *, animations: bool, reconstruct_easing: bool) -> None:
+        save_app_preferences(animations=animations, reconstruct_easing=reconstruct_easing)
+        self.palette.animations_enabled = animations
+        self.palette.reconstruct_easing_enabled = reconstruct_easing
+        self.palette.qml_host.set_animations_enabled(animations)
+
+    def startup_enabled(self) -> bool:
+        return startup_registry_enabled()
+
+    def set_startup_enabled(self, enabled: bool) -> bool:
+        return set_startup_registry_enabled(enabled)
+
+    def translate(self, key: str, **kwargs) -> str:
+        return tr(key, **kwargs)
+
+
 class QtEffectPalette:
     CATEGORY_TYPE_FILTERS = CATEGORY_TYPE_FILTERS
 
@@ -3374,7 +3424,9 @@ class QtEffectPalette:
         self._exiting = False
         self.app_window = None
         self._app_window_chrome = None
+        self.tray = None
         self._build()
+        self.general_settings = GeneralSettingsViewModel(AppSettingsServices(self))
         self._start_file_watcher()
 
     def _build(self):
@@ -3672,6 +3724,9 @@ class QtEffectPalette:
         self.view_model.refresh()
         # The Nest action's name is baked into the search index.
         self.loader.request_refresh(self.root, self._on_loader_snapshot_ready, force=True)
+        general = getattr(self, "general_settings", None)
+        if general is not None:
+            general.refresh()
 
     def _manual_refresh(self):
         if self.apply_controller.state in {"busy", "success"}:
@@ -3791,9 +3846,10 @@ class QtEffectPalette:
 
     def _app_window_context(self) -> dict:
         """Section view-models the app window binds to; set before AppWindow.qml loads."""
-        return {}
+        return {"general": self.general_settings}
 
     def show_app_window(self, section: str = "general"):
+        self.general_settings.refresh()  # start-up or language may have changed elsewhere
         if self.app_window is None:
             self.app_window = self.qml_host.load_app_window(self._app_window_context())
         window = self.app_window
@@ -3936,9 +3992,12 @@ class SystemTrayController:
         set_language(lang)
         # pystray calls this on its own thread; the palette lives on the Qt thread.
         self._run_on_ui(self.palette.on_language_changed)
+        self.refresh_menu()
+
+    def refresh_menu(self):
+        """Re-read the menu's labels (they are callables over tr())."""
         if self.icon is not None:
             try:
-                # The menu labels are callables over tr(); this re-reads them.
                 self.icon.update_menu()
             except Exception:
                 pass
@@ -4245,6 +4304,7 @@ def main():
 
     palette = create_palette()
     tray    = SystemTrayController(palette)
+    palette.tray = tray
     hotkey  = HotkeyListener(palette)
     palette.hotkey_listener = hotkey
     hotkey.start()

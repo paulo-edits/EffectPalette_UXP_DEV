@@ -53,7 +53,8 @@ Window {
     function focusSearch() { searchField.takeFocus() }
     readonly property bool searchHasFocus: searchField.inputHasFocus
 
-    Component.onCompleted: Theme.animationsEnabled = metrics.animationsEnabled
+    // Live: switching "Interface animations" in the app window reaches every Behavior.
+    Binding { target: Theme; property: "animationsEnabled"; value: metrics.animationsEnabled }
 
     // The shadow and the shell move together, so nothing is on screen before the
     // content is. Hidden, the frame rests slideDistance lower and transparent: opening

@@ -32,7 +32,11 @@ class AppWindowShellTests(unittest.TestCase):
         self._settle()
 
     def context(self):
-        return {}
+        from settings_view_models import GeneralSettingsViewModel
+        from test_settings_view_models import FakeSettingsServices
+        self.services = FakeSettingsServices()
+        self.general = GeneralSettingsViewModel(self.services)
+        return {"general": self.general}
 
     def tearDown(self):
         self.host.shutdown()
@@ -90,3 +94,49 @@ class AppWindowShellTests(unittest.TestCase):
         self._settle(0.05)
         self.assertFalse(self.window.isVisible())
         self.assertIn(self.window, self.host.engine.rootObjects())
+
+
+class GeneralSectionTests(AppWindowShellTests):
+    """The shell tests rerun, plus the General section's own."""
+
+    def _find_in(self, parent, name):
+        for child in parent.childItems():
+            if child.objectName() == name:
+                return child
+            found = self._find_in(child, name)
+            if found is not None:
+                return found
+        return None
+
+    def _click(self, name):
+        from PySide6 import QtTest
+        item = self._find(name)
+        center = item.mapToScene(QtCore.QPointF(item.width() / 2, item.height() / 2)).toPoint()
+        QtTest.QTest.mouseClick(self.window, QtCore.Qt.MouseButton.LeftButton,
+                                QtCore.Qt.KeyboardModifier.NoModifier, center)
+        self._settle(0.05)
+
+    def test_switches_mirror_the_view_model(self):
+        self.assertTrue(self._find("animationsSwitch").property("checked"))
+        self.assertFalse(self._find("startupSwitch").property("checked"))
+
+    def test_clicking_a_switch_applies_immediately(self):
+        self._click("animationsSwitch")
+        self.assertEqual(self.services.calls, [("save_preferences", False, True)])
+        self.assertFalse(self._find("animationsSwitch").property("checked"))
+
+    def test_a_refused_change_shows_inline_and_the_switch_stays(self):
+        self.services.startup_allowed = False
+        self._click("startupSwitch")
+        self.assertFalse(self._find("startupSwitch").property("checked"))
+        error = self._find_in(self._find("startupRow"), "rowError")
+        self.assertTrue(error.isVisible())
+        self.assertEqual(error.property("text"), "settings_startup_failed")
+
+    def test_language_select_follows_the_view_model(self):
+        select = self._find("languageSelect")
+        self.assertEqual(select.property("currentIndex"), 0)
+        self.services.language = "pt"
+        self.general.refresh()
+        self._settle(0.05)
+        self.assertEqual(select.property("currentIndex"), 1)

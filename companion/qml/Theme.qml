@@ -18,6 +18,7 @@ QtObject {
     readonly property color success: "#3DD68C"
     readonly property color warning: "#F5A623"
     readonly property color offline: "#7E8698"
+    readonly property color danger:  "#F06A6A"
 
     // ---- spacing scale --------------------------------------------------------
     readonly property int spaceXs: 4

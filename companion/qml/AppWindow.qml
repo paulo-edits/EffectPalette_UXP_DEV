@@ -102,8 +102,7 @@ Window {
             visible: win.section === "general"
             title: i18n.t("section_general") + i18n.retranslate
             description: i18n.t("section_general_desc") + i18n.retranslate
-            Text { text: i18n.t("section_coming_soon") + i18n.retranslate; color: Theme.textFaint
-                   font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody }
+            GeneralSection {}
         }
         SectionPage {
             objectName: "page_shortcuts"
