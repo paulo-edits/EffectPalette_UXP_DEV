@@ -56,6 +56,6 @@ def log_warning(message: str) -> None:
 
 
 def log_exception(context: str, exc: BaseException) -> None:
-    """Same signature as the beta_report function it replaces, so call sites don't change."""
+    """Same signature as the beta-report function it replaced, so call sites didn't change."""
     details = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     _append(_line("ERROR", f"{context}: {exc}") + details + "\n")

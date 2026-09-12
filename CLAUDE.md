@@ -90,8 +90,9 @@ companion correlates responses by it alone.
   writes its own files under `%APPDATA%\Adobe\CEP\extensions\EffectPalette\data`; nothing in this
   repo reads them any more, but don't mistake its side effects (or its absence on a user's PC) for
   this product's behavior.
-- `beta_report.py` writes local-only logs/telemetry under `Documents/FX.palette_Beta_Report`
-  (`FX_PALETTE_REPORT_DIR` overrides it; the tests point it at a temp folder).
+- `app_log.py` writes an error log in the DEV build only (`companion/data/fxpalette.log`,
+  capped at 256 KB); the installed build writes nothing (`FX_PALETTE_LOG_DIR` overrides the
+  folder; the tests point it at a temp folder).
 
 ### Preset application
 

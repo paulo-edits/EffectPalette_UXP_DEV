@@ -220,6 +220,33 @@ class RowIconTests(unittest.TestCase):
         self.assertEqual(preset.subtitle, "1. Finzar > 2. Character Animation")
 
 
+class BetaToolingRemovedTests(unittest.TestCase):
+    """The debug window and the beta-report tooling are gone; errors go to app_log."""
+
+    def test_beta_report_module_is_gone(self):
+        import importlib.util
+        self.assertIsNone(importlib.util.find_spec("beta_report"))
+
+    def test_debug_window_and_beta_prompts_are_gone(self):
+        for name in ("QtDebugWindow", "create_debug_window", "ENABLE_DEBUG_HOTKEY",
+                     "BETA_FEEDBACK_MIN_OPEN_SECONDS", "PREMIERE_MONITOR_INTERVAL_MS"):
+            self.assertFalse(hasattr(app, name), name)
+        for name in ("_start_premiere_monitor", "_monitor_premiere_shutdown",
+                     "_show_beta_feedback_dialog", "show_message"):
+            self.assertFalse(hasattr(app.QtEffectPalette, name), name)
+        for key in ("tray_debug_window", "tray_generate_beta_report", "tray_open_report_folder"):
+            self.assertNotIn(key, app.STRINGS)
+
+    def test_tray_and_hotkeys_no_longer_take_a_debug_window(self):
+        import inspect
+        self.assertEqual(list(inspect.signature(app.SystemTrayController).parameters), ["palette"])
+        self.assertEqual(list(inspect.signature(app.HotkeyListener).parameters), ["palette"])
+
+    def test_errors_go_to_app_log(self):
+        import app_log
+        self.assertIs(app.app_log, app_log)
+
+
 class LanguageSwitchTests(unittest.TestCase):
     """Picking a language in the tray reaches every palette string, with no restart."""
 

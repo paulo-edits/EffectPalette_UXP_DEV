@@ -25,7 +25,6 @@ from PySide6 import QtCore
 from PySide6.QtNetwork import QHostAddress
 from PySide6.QtWebSockets import QWebSocketServer
 
-import beta_report
 
 TRANSPORT_PORT = 58756
 TRANSPORT_TOKEN = "fxpalette-uxp-transport-v1-2eaf1cf6a94b4a5b8f0e3b7c9a5d6e21"
@@ -787,19 +786,6 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         if entry is None:
             return
         print(f"[UXP adapter] <- requestId={request_id} ok={message.get('ok')} data/error={message.get('data') or message.get('error')}", flush=True)
-        # stdout alone is invisible in the installed (windowed) build, so a plugin-side failure
-        # left no trace anywhere - the palette's own telemetry only records that it gave up
-        # waiting. Record the plugin's real verdict, and how long it actually took, so a request
-        # that outlives REQUEST_TIMEOUT_SECONDS is still diagnosable after the fact.
-        sent_at = entry.get("sent_at")
-        beta_report.write_event("adapter_response", {
-            "requestId": request_id,
-            "actionType": entry.get("action_type"),
-            "ok": bool(message.get("ok")),
-            "error": message.get("error"),
-            "elapsed_ms": round((time.time() - sent_at) * 1000.0, 2) if sent_at else None,
-            "timedOutBeforeResponse": entry.get("status") == "error_timeout",
-        })
 
         if not message.get("ok"):
             error = message.get("error") or {}

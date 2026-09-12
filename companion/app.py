@@ -23,7 +23,7 @@ try:
 except ImportError:
     winreg = None
 
-import beta_report
+import app_log
 from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
 from qml_host import QmlPaletteHost
@@ -370,12 +370,9 @@ STRINGS: dict[str, dict[str, str]] = {
     # System tray menu
     "tray_open_palette": {"en": "Open palette", "pt": "Abrir paleta"},
     "tray_toggle_palette": {"en": "Show/Hide palette", "pt": "Mostrar/Ocultar paleta"},
-    "tray_debug_window": {"en": "Debug window", "pt": "Janela de debug"},
     "tray_edit_hotkeys": {"en": "Edit custom shortcuts", "pt": "Editar atalhos personalizados"},
     "tray_settings": {"en": "Settings", "pt": "Configurações"},
     "tray_hotkeys_restart": {"en": "Restart FX.palette after saving shortcut changes.", "pt": "Reinicie o FX.palette depois de salvar os atalhos."},
-    "tray_generate_beta_report": {"en": "Generate beta report", "pt": "Gerar relatorio beta"},
-    "tray_open_report_folder": {"en": "Open reports folder", "pt": "Abrir pasta de relatorios"},
     "tray_language": {"en": "Language", "pt": "Idioma"},
     "tray_language_en": {"en": "English", "pt": "Ingles"},
     # Inline Nest configuration
@@ -450,12 +447,6 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
-ENABLE_DEBUG_HOTKEY = os.environ.get("EFFECT_PALETTE_ENABLE_DEBUG_HOTKEY", "").lower() in {"1", "true", "yes", "on"}
-BETA_FEEDBACK_MIN_OPEN_SECONDS = int(os.environ.get(
-    "EFFECT_PALETTE_BETA_FEEDBACK_MIN_OPEN_SECONDS",
-    os.environ.get("EFFECT_PALETTE_BETA_FEEDBACK_SECONDS", "300"),
-))
-PREMIERE_MONITOR_INTERVAL_MS = 30000
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -468,7 +459,6 @@ MOD_CONTROL = 0x0002
 MOD_SHIFT = 0x0004
 MOD_NOREPEAT = 0x4000
 VK_SPACE = 0x20
-VK_D = 0x44
 VK_Q = 0x51
 RESULT_LIMIT = 150
 RELOAD_COALESCE_MS = 80
@@ -618,7 +608,7 @@ def acquire_single_instance_lock() -> bool:
         _single_instance_mutex_handle = (kernel32, handle)
         return True
     except Exception as exc:
-        beta_report.log_exception("Single-instance lock failed", exc)
+        app_log.log_exception("Single-instance lock failed", exc)
         return True
 
 
@@ -632,7 +622,7 @@ def release_single_instance_lock() -> None:
     try:
         kernel32.CloseHandle(handle)
     except Exception as exc:
-        beta_report.log_exception("Single-instance lock release failed", exc)
+        app_log.log_exception("Single-instance lock release failed", exc)
 
 
 @dataclass(frozen=True)
@@ -992,7 +982,6 @@ def fill_and_confirm_native_nest_dialog(nest_name: str) -> bool:
 def schedule_native_nest_dialog_confirmation(palette, premiere_hwnd: int, nest_name: str, on_confirmed=None) -> None:
     premiere_process_id = native_window_process_id(premiere_hwnd)
     if premiere_process_id is None:
-        beta_report.write_event("native_nest_dialog_autofill_unavailable", {"reason": "process_unknown"})
         return
 
     deadline = time.monotonic() + 3.0
@@ -1006,15 +995,10 @@ def schedule_native_nest_dialog_confirmation(palette, premiere_hwnd: int, nest_n
             and foreground_process_id == premiere_process_id
         ):
             confirmed = fill_and_confirm_native_nest_dialog(nest_name)
-            beta_report.write_event("native_nest_dialog_autofill", {
-                "confirmed": confirmed,
-                "custom_name": bool(nest_name),
-            })
             if confirmed and on_confirmed is not None:
                 on_confirmed()
             return
         if time.monotonic() >= deadline:
-            beta_report.write_event("native_nest_dialog_autofill_unavailable", {"reason": "dialog_timeout"})
             return
         palette.root.after(50, poll)
 
@@ -1031,7 +1015,6 @@ def schedule_native_nest_organization(palette, baseline_guids: list[str], nest_n
     replacement for the CEP worker's watchNativeNest, which the old bridge-file watch armed."""
     adapter = getattr(palette, "execution_adapter", None)
     if adapter is None or not hasattr(adapter, "organize_native_nest"):
-        beta_report.write_event("native_nest_organize_unavailable", {"reason": "no_adapter"})
         return
     deadline = time.monotonic() + NATIVE_NEST_ORGANIZE_TIMEOUT_SECONDS
     attempts = {"count": 0, "failures": 0}
@@ -1042,15 +1025,8 @@ def schedule_native_nest_organization(palette, baseline_guids: list[str], nest_n
         if result is None:
             attempts["failures"] += 1
         elif result.get("found"):
-            beta_report.write_event("native_nest_organized", {
-                "attempts": attempts["count"],
-                "sequence": result.get("sequence"),
-                "renamed": result.get("renameTransactionSucceeded"),
-                "bin": result.get("binPlacement"),
-            })
             return
         if time.monotonic() >= deadline:
-            beta_report.write_event("native_nest_organize_timeout", attempts)
             return
         palette.root.after(NATIVE_NEST_ORGANIZE_POLL_MS, poll)
 
@@ -1075,9 +1051,6 @@ def dispatch_when_window_foreground(palette, hwnd: int, dispatch, *, action: str
         foreground = foreground_window_handle_native() == hwnd
         waited_ms = (time.monotonic() - started) * 1000.0
         if foreground or waited_ms >= NATIVE_DISPATCH_FOCUS_TIMEOUT_MS:
-            beta_report.write_event("native_dispatch_focus", {
-                "action": action, "foreground": foreground, "waited_ms": round(waited_ms, 1),
-            })
             dispatch()
             return
         palette.root.after(30, poll)
@@ -1116,16 +1089,13 @@ def schedule_native_add_tracks_dialog(palette, premiere_hwnd: int, *, need_video
     """
     shortcut, _shortcut_file = find_premiere_command_shortcut("cmd.sequence.addtracks")
     if shortcut is None:
-        beta_report.write_event("native_add_tracks_unavailable", {"reason": "shortcut_unbound"})
         on_done(False)
         return
     premiere_process_id = native_window_process_id(premiere_hwnd)
     if premiere_process_id is None:
-        beta_report.write_event("native_add_tracks_unavailable", {"reason": "process_unknown"})
         on_done(False)
         return
     if not send_native_shortcut(shortcut):
-        beta_report.write_event("native_add_tracks_unavailable", {"reason": "shortcut_send_failed"})
         on_done(False)
         return
 
@@ -1140,11 +1110,6 @@ def schedule_native_add_tracks_dialog(palette, premiere_hwnd: int, *, need_video
             and foreground_process_id == premiere_process_id
         ):
             confirmed = fill_and_confirm_native_add_tracks_dialog(need_video=need_video, need_audio=need_audio)
-            beta_report.write_event("native_add_tracks_dialog_autofill", {
-                "confirmed": confirmed,
-                "need_video": need_video,
-                "need_audio": need_audio,
-            })
             if not confirmed:
                 on_done(False)
                 return
@@ -1160,7 +1125,6 @@ def schedule_native_add_tracks_dialog(palette, premiere_hwnd: int, *, need_video
                     on_done(True)
                     return
                 if time.monotonic() >= settle_deadline:
-                    beta_report.write_event("native_add_tracks_unavailable", {"reason": "dialog_close_timeout"})
                     on_done(True)
                     return
                 palette.root.after(50, wait_for_dialog_close)
@@ -1168,7 +1132,6 @@ def schedule_native_add_tracks_dialog(palette, premiere_hwnd: int, *, need_video
             palette.root.after(50, wait_for_dialog_close)
             return
         if time.monotonic() >= deadline:
-            beta_report.write_event("native_add_tracks_unavailable", {"reason": "dialog_timeout"})
             on_done(False)
             return
         palette.root.after(50, poll)
@@ -2187,7 +2150,6 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
             return False
         items = resolve_action_query_items(palette.loader, query, limit=1)
         if not items:
-            beta_report.write_event("custom_hotkey_action_failed", {"type": action_type, "reason": "not_found", "query": query})
             return False
         effect = dict(items[0])
         if effect.get("action") == "nest":
@@ -2309,7 +2271,7 @@ def _premiere_process_via_toolhelp() -> bool | None:
         kernel32.CloseHandle(snapshot)
         return found
     except Exception as exc:
-        beta_report.log_exception("Premiere Toolhelp process check failed", exc)
+        app_log.log_exception("Premiere Toolhelp process check failed", exc)
         return None
 
 
@@ -2335,15 +2297,10 @@ def _premiere_process_via_tasklist() -> bool | None:
             creationflags=creationflags,
         )
     except Exception as exc:
-        beta_report.log_exception("Premiere tasklist process check failed", exc)
+        app_log.log_exception("Premiere tasklist process check failed", exc)
         return None
 
     if result.returncode != 0:
-        beta_report.write_event("premiere_tasklist_process_check_failed", {
-            "returncode": result.returncode,
-            "stderr": (result.stderr or "").strip()[:500],
-            "stdout": (result.stdout or "").strip()[:500],
-        })
         return None
 
     output = (result.stdout or "").lower()
@@ -2364,7 +2321,7 @@ def premiere_process_is_running() -> bool | None:
 
 
 def premiere_is_running() -> bool:
-    """Best-effort check used only for closed beta feedback prompts."""
+    """Best-effort check that Premiere is running (used by Diagnostics)."""
     process_running = premiere_process_is_running()
     if process_running is not None:
         return process_running
@@ -2890,7 +2847,7 @@ class QtHotkeyCatalogEditor(QtWidgets.QDialog):
         entries = []
         used = {
             parse_hotkey_shortcut("Ctrl+Space"): self._text("atalho principal", "main shortcut"),
-            parse_hotkey_shortcut("Ctrl+Q"): self._text("atalho de depuração", "debug shortcut"),
+            parse_hotkey_shortcut("Ctrl+Q"): self._text("atalho de encerrar", "quit shortcut"),
         }
         errors = []
         for assignment in self.assignments.values():
@@ -3392,12 +3349,7 @@ class QtEffectPalette:
         self._data_refresh_job = None
         self._watch_job = None
         self._data_observer = None
-        self._premiere_monitor_job = None
-        self._premiere_seen = False
-        self._premiere_seen_since = None
-        self._feedback_prompt_shown = False
         self.window_controller = None  # built in _build(), once the window exists
-        self._open_requested_at = None
         self._apply_poll_job = None
         self._apply_close_job = None
         self._apply_started_at = None
@@ -3405,7 +3357,6 @@ class QtEffectPalette:
         self._exiting = False
         self._build()
         self._start_file_watcher()
-        self._start_premiere_monitor()
 
     def _build(self):
         self._load_qt_fonts()
@@ -3485,9 +3436,6 @@ class QtEffectPalette:
 
     def _complete_apply(self, status: str):
         self._apply_poll_job = None
-        elapsed_ms = None
-        if self._apply_started_at is not None:
-            elapsed_ms = round((time.perf_counter() - self._apply_started_at) * 1000.0, 2)
         effect = self.apply_controller.activeEffect
         effect_name = effect.get("name", "") if effect else ""
 
@@ -3495,11 +3443,6 @@ class QtEffectPalette:
 
         if self.apply_controller.state == "success":
             self.view_model.set_status_override(tr("status_applied", name=effect_name))
-            beta_report.write_event("apply_completed", {
-                "name": effect_name,
-                "status": status,
-                "elapsed_ms": elapsed_ms,
-            })
             self._apply_close_job = self.root.after(
                 APPLY_SUCCESS_CLOSE_DELAY_MS,
                 self._finish_successful_apply,
@@ -3507,11 +3450,6 @@ class QtEffectPalette:
             return
 
         self.view_model.set_status_override(format_apply_failure(status))
-        beta_report.write_event("apply_failed", {
-            "name": effect_name,
-            "status": status,
-            "elapsed_ms": elapsed_ms,
-        })
         self.window.focusSearch()
 
     def _finish_successful_apply(self):
@@ -3526,24 +3464,15 @@ class QtEffectPalette:
         status = self.execution_adapter.poll_status(self.apply_controller.command_timestamp)
         if status and status != self.apply_controller.lastStatus:
             self.apply_controller.set_last_status(status)
-            beta_report.write_event("apply_status_changed", {
-                "name": self.apply_controller.activeEffect.get("name", ""),
-                "status": status,
-            })
         if status and self.execution_adapter.is_terminal(status):
             self._complete_apply(status)
             return
         if self._apply_started_at is not None:
             elapsed_ms = (time.perf_counter() - self._apply_started_at) * 1000.0
             if elapsed_ms >= apply_status_timeout_ms(self.apply_controller.activeEffect):
-                effect_name = self.apply_controller.activeEffect.get("name", "")
                 # reset() re-enables the widgets through _on_apply_state_changed.
                 self.apply_controller.reset()
                 self.view_model.set_status_override(tr("status_no_response"))
-                beta_report.write_event("apply_timeout", {
-                    "name": effect_name,
-                    "elapsed_ms": round(elapsed_ms, 2),
-                })
                 self.window.focusSearch()
                 return
         self._apply_poll_job = self.root.after(APPLY_STATUS_POLL_MS, self._poll_apply_status)
@@ -3597,22 +3526,16 @@ class QtEffectPalette:
         self.root.after(APPLY_STATUS_POLL_MS, poll)
 
     def _dispatch_apply(self, effect: dict):
-        name = effect.get("name", "")
         try:
             command_timestamp = execute_effect_through_adapter(self, effect)
         except Exception as exc:
             # reset() re-enables the widgets through _on_apply_state_changed.
             self.apply_controller.reset()
             self.view_model.set_status_override(tr("status_send_failed"))
-            beta_report.log_exception("Apply command failed", exc)
+            app_log.log_exception("Apply command failed", exc)
             return
         self.apply_controller.set_command_timestamp(command_timestamp)
         self._apply_started_at = time.perf_counter()
-        beta_report.write_event("apply_started", {
-            "name": name,
-            "type": effect.get("type", ""),
-            "timestamp": command_timestamp,
-        })
         self._apply_poll_job = self.root.after(
             APPLY_STATUS_INITIAL_DELAY_MS,
             self._poll_apply_status,
@@ -3664,21 +3587,10 @@ class QtEffectPalette:
         bin_name = str(effect.get("nestBin") or DEFAULT_NEST_BIN)
         baseline_guids = adapter.snapshot_sequence_guids() if hasattr(adapter, "snapshot_sequence_guids") else None
 
-        beta_report.write_event("timeline_action_started", {
-            "action": "nest",
-            "shortcut_vk": shortcut.vk,
-            "shortcut_ctrl": shortcut.ctrl,
-            "shortcut_alt": shortcut.alt,
-            "shortcut_shift": shortcut.shift,
-            "shortcut_file": str(shortcut_file or ""),
-            "nest_name": nest_name,
-            "baseline_sequences": None if baseline_guids is None else len(baseline_guids),
-        })
         self.hide()
 
         def on_dialog_confirmed():
             if baseline_guids is None:
-                beta_report.write_event("native_nest_organize_unavailable", {"reason": "no_baseline"})
                 return
             schedule_native_nest_organization(self, baseline_guids, nest_name, bin_name)
 
@@ -3687,7 +3599,6 @@ class QtEffectPalette:
 
             def dispatch():
                 sent = send_native_shortcut(shortcut)
-                beta_report.write_event("timeline_action_dispatched", {"action": "nest", "sent": sent})
                 if sent:
                     schedule_native_nest_dialog_confirmation(self, premiere_hwnd, nest_name, on_confirmed=on_dialog_confirmed)
 
@@ -3711,19 +3622,12 @@ class QtEffectPalette:
             self.view_model.set_status_override(tr("status_premiere_window_unavailable"))
             return True
 
-        beta_report.write_event("timeline_action_started", {
-            "action": "set_label",
-            "label_index": label_index,
-            "shortcut_vk": shortcut.vk,
-            "shortcut_file": str(shortcut_file or ""),
-        })
         self.hide()
 
         def focus_then_send():
             activate_window_handle_native(premiere_hwnd)
             def dispatch():
-                sent = send_native_shortcut(shortcut)
-                beta_report.write_event("timeline_action_dispatched", {"action": "set_label", "label_index": label_index, "sent": sent})
+                send_native_shortcut(shortcut)
             dispatch_when_window_foreground(self, premiere_hwnd, dispatch, action="set_label")
 
         self.root.after(CLOSE_ANIMATION_MS + 40, focus_then_send)
@@ -3792,48 +3696,6 @@ class QtEffectPalette:
 
         self._watch_job = self.root.after(int(WATCH_INTERVAL * 1000), watch)
 
-    def _start_premiere_monitor(self):
-        self._premiere_monitor_job = self.root.after(5000, self._monitor_premiere_shutdown)
-
-    def _monitor_premiere_shutdown(self):
-        self._premiere_monitor_job = None
-        try:
-            running = premiere_is_running()
-            now = time.time()
-            if running:
-                if not self._premiere_seen:
-                    self._premiere_seen_since = now
-                    beta_report.write_event("premiere_detected")
-                self._premiere_seen = True
-            elif self._premiere_seen and not self._feedback_prompt_shown:
-                open_seconds = now - (self._premiere_seen_since or now)
-                self._premiere_seen = False
-                self._premiere_seen_since = None
-                if open_seconds >= BETA_FEEDBACK_MIN_OPEN_SECONDS:
-                    self._feedback_prompt_shown = True
-                    self._show_beta_feedback_dialog()
-        except Exception as exc:
-            beta_report.log_exception("Premiere monitor failed", exc)
-        finally:
-            if self.root.winfo_exists():
-                self._premiere_monitor_job = self.root.after(PREMIERE_MONITOR_INTERVAL_MS, self._monitor_premiere_shutdown)
-
-    def _show_beta_feedback_dialog(self):
-        result = QtWidgets.QMessageBox.question(
-            self.window,
-            "FX.palette - Feedback da beta",
-            "O Premiere parece ter sido fechado. Gerar um relatorio beta agora?",
-        )
-        if result != QtWidgets.QMessageBox.StandardButton.Yes:
-            beta_report.write_event("feedback_prompt_skipped")
-            return
-        try:
-            report_path = beta_report.build_report(None, DATA_DIR, APP_DIR, reason="feedback_after_premiere_closed")
-            self.show_message("Relatorio salvo", "Envie este arquivo ao Paulo:\n" + str(report_path))
-        except Exception as exc:
-            beta_report.log_exception("Failed to save beta feedback", exc)
-            self.show_message("Erro ao gerar relatorio", "Nao consegui salvar o relatorio beta.", error=True)
-
     def _anchor_window_to_pointer(self):
         screen = self.app.primaryScreen()
         available = screen.availableGeometry() if screen else QtCore.QRect(0, 0, 1920, 1080)
@@ -3852,18 +3714,6 @@ class QtEffectPalette:
         # never interfere with activation.
         if self.is_open:
             self.margin_pass_through.start()
-        elapsed_ms = None
-        if self._open_requested_at is not None:
-            elapsed_ms = round((time.perf_counter() - self._open_requested_at) * 1000.0, 2)
-        beta_report.write_event("palette_focus_acquired", {
-            "attempt": attempt,
-            "elapsed_ms": elapsed_ms,
-        })
-        if self._open_requested_at is not None:
-            beta_report.write_event("palette_open_latency", {
-                "elapsed_ms": elapsed_ms,
-                "focus_attempt": attempt,
-            })
 
     def _remember_previous_focus(self):
         self.window_controller.remember_previous_focus()
@@ -3878,14 +3728,12 @@ class QtEffectPalette:
         self.window_controller.is_open = self.is_open
         self.window_controller.begin_focus_attempts(max_attempts)
 
-    def show(self, invoked_at: float | None = None):
+    def show(self):
         if self.is_open:
             self.window.raise_()
             self.window.requestActivate()
             self._force_focus_attempt()
             return
-        self._open_requested_at = invoked_at or time.perf_counter()
-        beta_report.write_event("palette_open_requested")
         self._remember_previous_focus()
         self.is_open = True
         self.window_controller.is_open = True
@@ -3919,8 +3767,8 @@ class QtEffectPalette:
         self.window.hide()
         self._restore_previous_focus()
 
-    def toggle(self, invoked_at: float | None = None):
-        self.hide() if self.is_open else self.show(invoked_at=invoked_at)
+    def toggle(self):
+        self.hide() if self.is_open else self.show()
 
     def request_exit(self):
         if self._exiting:
@@ -3950,22 +3798,13 @@ class QtEffectPalette:
         center.raise_()
         center.activateWindow()
 
-    def show_message(self, title: str, text: str, *, error: bool = False):
-        box = QtWidgets.QMessageBox(self.window)
-        box.setWindowTitle(title)
-        box.setText(text)
-        box.setIcon(QtWidgets.QMessageBox.Icon.Critical if error else QtWidgets.QMessageBox.Icon.Information)
-        box.exec()
-
     def shutdown(self):
-        beta_report.write_event("session_shutdown")
         if self.window_controller is not None:
             self.window_controller.cancel_focus_attempts()
         for job_name in (
             "_watch_job",
             "_data_refresh_job",
             "_search_job",
-            "_premiere_monitor_job",
             "_render_chunk_job",
             "_apply_poll_job",
             "_apply_close_job",
@@ -3986,143 +3825,9 @@ class QtEffectPalette:
         self.root.mainloop()
 
 
-class QtDebugWindow:
-    """Tray-reachable debug window: the companion's own log, live diagnostics, catalog refresh."""
-
+class SystemTrayController:
     def __init__(self, palette: "QtEffectPalette"):
         self.palette = palette
-        self.root = palette.root
-        self.win = None
-        self.is_open = False
-        self._poll_job = None
-        self._mode = "log"  # log | diagnostics
-
-    def _build(self):
-        self.win = QtWidgets.QWidget()
-        self.win.setWindowTitle("FX.palette - Debug")
-        self.win.setWindowFlags(self.win.windowFlags() | QtCore.Qt.WindowType.WindowStaysOnTopHint)
-        self.win.resize(640, 380)
-        layout = QtWidgets.QVBoxLayout(self.win)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(8)
-        self.status_lbl = QtWidgets.QLabel("")
-        self.text = QtWidgets.QPlainTextEdit()
-        self.text.setReadOnly(True)
-        actions = QtWidgets.QHBoxLayout()
-        for label, callback in (
-            ("Log", self._show_log),
-            ("Diagnostico", self._show_diagnostics),
-            ("Atualizar catalogos", self._refresh_catalogs),
-            ("Limpar log", self._clear_log),
-            ("Gerar relatorio beta", self._create_beta_report),
-        ):
-            button = QtWidgets.QPushButton(label)
-            button.clicked.connect(lambda _checked=False, cb=callback: cb())
-            actions.addWidget(button)
-        layout.addWidget(self.status_lbl)
-        layout.addWidget(self.text, 1)
-        layout.addLayout(actions)
-        self.win.setStyleSheet(
-            f"QWidget {{ background: {BG}; color: {TEXT}; font-family: 'Segoe UI'; }}"
-            f"QPlainTextEdit {{ background: {BG2}; color: {TEXT_MUTED}; border: 1px solid {BORDER}; }}"
-            f"QPushButton {{ background: {BG2}; color: {TEXT}; border: 1px solid {BORDER}; padding: 6px 10px; }}"
-        )
-
-    def _poll(self):
-        if not self.is_open:
-            return
-        if self._mode == "log":
-            self._render_log()
-        self._poll_job = self.root.after(1000, self._poll)
-
-    def _render_log(self):
-        log_file = beta_report.APP_LOG_FILE
-        try:
-            if log_file.exists():
-                lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                self.text.setPlainText("\n".join(lines[-200:]))
-                self.status_lbl.setText(f"{len(lines)} linhas - {log_file}")
-            else:
-                self.text.setPlainText("Nenhum log gravado ainda.")
-                self.status_lbl.setText(str(log_file))
-        except Exception as exc:
-            self.status_lbl.setText(f"erro: {exc}")
-
-    def _show_log(self):
-        self._mode = "log"
-        self._render_log()
-
-    def _show_diagnostics(self):
-        self._mode = "diagnostics"
-        try:
-            rows = collect_diagnostics(self.palette)
-            adapter = self.palette.execution_adapter.diagnostics()
-        except Exception as exc:
-            self.status_lbl.setText(f"erro: {exc}")
-            return
-        lines = [
-            f"[{'OK' if row['healthy'] else '!!'}] {row['name']}: {row['details']} -> {row['recommendation']}"
-            for row in rows
-        ]
-        lines += ["", "Adapter:", json.dumps(adapter, indent=2, ensure_ascii=False, default=str)]
-        self.text.setPlainText("\n".join(lines))
-        self.status_lbl.setText("diagnostico")
-
-    def _refresh_catalogs(self):
-        refresh = getattr(self.palette.execution_adapter, "refresh_catalogs", None)
-        if callable(refresh) and refresh():
-            self.status_lbl.setText("catalogos solicitados ao plugin")
-        else:
-            self.status_lbl.setText("plugin UXP nao conectado - recarregando apenas os arquivos locais")
-        self.palette.loader.request_refresh(self.root, self.palette._on_loader_snapshot_ready, force=True)
-
-    def _clear_log(self):
-        try:
-            if beta_report.APP_LOG_FILE.exists():
-                beta_report.APP_LOG_FILE.write_text("", encoding="utf-8")
-            self._show_log()
-            self.status_lbl.setText("log limpo")
-        except Exception as exc:
-            self.status_lbl.setText(f"erro: {exc}")
-
-    def _create_beta_report(self):
-        try:
-            report_path = beta_report.build_report(None, DATA_DIR, APP_DIR, reason="manual_debug_window")
-            self.status_lbl.setText("relatorio beta salvo")
-            QtWidgets.QMessageBox.information(self.win, "Relatorio beta salvo", "Envie este arquivo ao Paulo:\n" + str(report_path))
-        except Exception as exc:
-            beta_report.log_exception("Failed to create manual beta report", exc)
-            self.status_lbl.setText(f"erro: {exc}")
-
-    def show(self):
-        if self.is_open:
-            self.win.raise_()
-            self.win.activateWindow()
-            return
-        self.is_open = True
-        self._build()
-        self.win.show()
-        self._poll()
-
-    def hide(self):
-        if not self.is_open:
-            return
-        self.is_open = False
-        if self._poll_job is not None:
-            self.root.after_cancel(self._poll_job)
-            self._poll_job = None
-        if self.win is not None:
-            self.win.close()
-            self.win = None
-
-    def toggle(self):
-        self.hide() if self.is_open else self.show()
-
-
-class SystemTrayController:
-    def __init__(self, palette: "QtEffectPalette", debug: QtDebugWindow):
-        self.palette = palette
-        self.debug = debug
         self.icon = None
         self._thread = None
         self.available = HAS_TRAY
@@ -4146,16 +3851,13 @@ class SystemTrayController:
             if self.palette.root and self.palette.root.winfo_exists():
                 self.palette.root.after(0, callback)
         except Exception as exc:
-            beta_report.log_exception("System tray callback failed", exc)
+            app_log.log_exception("System tray callback failed", exc)
 
     def _show_palette(self, icon=None, item=None):
         self._run_on_ui(self.palette.show)
 
     def _toggle_palette(self, icon=None, item=None):
         self._run_on_ui(self.palette.toggle)
-
-    def _show_debug(self, icon=None, item=None):
-        self._run_on_ui(self.debug.show)
 
     def _show_settings(self, icon=None, item=None):
         editor = getattr(self.palette, "show_settings_center", None)
@@ -4182,7 +3884,7 @@ class SystemTrayController:
                 if self.icon is not None:
                     self.icon.notify(tr("tray_hotkeys_restart"), "FX.palette")
             except Exception as exc:
-                beta_report.log_exception("Failed to open shortcut settings", exc)
+                app_log.log_exception("Failed to open shortcut settings", exc)
         self._run_on_ui(open_settings)
 
     def _set_language(self, lang: str):
@@ -4198,38 +3900,8 @@ class SystemTrayController:
             except Exception:
                 pass
 
-    def _generate_beta_report(self, icon=None, item=None):
-        def create_report():
-            try:
-                report_path = beta_report.build_report(None, DATA_DIR, APP_DIR, reason="manual_system_tray")
-                beta_report.write_event("tray_report_created", {"zip_path": str(report_path)})
-                self.palette.show_message("Relatorio beta salvo", "Envie este arquivo ao Paulo:\n" + str(report_path))
-            except Exception as exc:
-                beta_report.log_exception("Failed to create tray beta report", exc)
-                self.palette.show_message(
-                    "Erro ao gerar relatorio",
-                    "Nao consegui gerar o relatorio beta. Tente pela janela de debug.",
-                    error=True,
-                )
-
-        self._run_on_ui(create_report)
-
-    def _open_report_folder(self, icon=None, item=None):
-        def open_folder():
-            try:
-                report_dir = beta_report.ensure_report_dir()
-                if IS_WINDOWS:
-                    os.startfile(str(report_dir))
-                else:
-                    subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(report_dir)])
-            except Exception as exc:
-                beta_report.log_exception("Failed to open beta report folder", exc)
-
-        self._run_on_ui(open_folder)
-
     def _quit(self, icon=None, item=None):
         def shutdown():
-            beta_report.write_event("tray_quit_requested")
             try:
                 self.stop()
             finally:
@@ -4239,7 +3911,7 @@ class SystemTrayController:
 
     def start(self):
         if not self.available:
-            beta_report.log_app("System tray unavailable: pystray/Pillow not installed", "WARN")
+            app_log.log_warning("System tray unavailable: pystray/Pillow not installed")
             return
 
         try:
@@ -4247,7 +3919,6 @@ class SystemTrayController:
                 pystray.MenuItem(lambda item: tr("tray_open_palette"), self._show_palette, default=True),
                 pystray.MenuItem(lambda item: tr("tray_toggle_palette"), self._toggle_palette),
                 pystray.MenuItem(lambda item: tr("tray_settings"), self._show_settings),
-                pystray.MenuItem(lambda item: tr("tray_debug_window"), self._show_debug),
                 pystray.MenuItem(lambda item: tr("tray_edit_hotkeys"), self._edit_hotkeys),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
@@ -4268,18 +3939,14 @@ class SystemTrayController:
                     ),
                 ),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem(lambda item: tr("tray_generate_beta_report"), self._generate_beta_report),
-                pystray.MenuItem(lambda item: tr("tray_open_report_folder"), self._open_report_folder),
-                pystray.Menu.SEPARATOR,
                 pystray.MenuItem(lambda item: tr("tray_quit"), self._quit),
             )
             self.icon = pystray.Icon("FX.palette", self._make_icon_image(), "FX.palette", menu)
             self._thread = threading.Thread(target=self.icon.run, daemon=True)
             self._thread.start()
-            beta_report.write_event("system_tray_started")
         except Exception as exc:
             self.available = False
-            beta_report.log_exception("Failed to start system tray", exc)
+            app_log.log_exception("Failed to start system tray", exc)
 
     def stop(self):
         if self.icon is None:
@@ -4294,9 +3961,8 @@ class SystemTrayController:
 # --- Global hotkey listener ------------------------------------------------------------
 
 class HotkeyListener:
-    def __init__(self, palette: "QtEffectPalette", debug: QtDebugWindow):
+    def __init__(self, palette: "QtEffectPalette"):
         self.palette = palette
-        self.debug = debug
         self._specs = self._build_specs()
         self._specs_by_id = {spec.id: spec for spec in self._specs}
         self._thread = None
@@ -4329,53 +3995,30 @@ class HotkeyListener:
             ),
         ]
         specs.extend(load_custom_hotkey_specs())
-        if ENABLE_DEBUG_HOTKEY:
-            specs.insert(
-                1,
-                HotkeySpec(
-                    id=2,
-                    name="toggle_debug",
-                    modifiers=MOD_CONTROL | MOD_NOREPEAT,
-                    vk=VK_D,
-                    requires_premiere_focus=False,
-                    callback_name="toggle_debug",
-                ),
-            )
         return specs
 
-    def _dispatch_hotkey(self, spec: HotkeySpec, *, triggered_at: float | None = None, focus_verified: bool = False):
-        beta_report.write_event("hotkey_triggered", {"name": spec.name})
+    def _dispatch_hotkey(self, spec: HotkeySpec, *, focus_verified: bool = False):
         if spec.requires_premiere_focus and not focus_verified and not premiere_is_focused():
-            beta_report.write_event("hotkey_ignored_focus", {"name": spec.name})
             return
 
         if spec.callback_name == "toggle_palette":
-            try:
-                self.palette.toggle(invoked_at=triggered_at)
-            except TypeError:
-                self.palette.toggle()
-        elif spec.callback_name == "toggle_debug":
-            self.debug.toggle()
+            self.palette.toggle()
         elif spec.callback_name == "quit":
             print("[App] Encerrando via Ctrl+Q...")
             self.palette.request_exit()
         elif spec.callback_name == "custom_action" and spec.action:
             try:
-                executed = execute_configured_hotkey_action(self.palette, spec.action)
-                beta_report.write_event("custom_hotkey_action", {"name": spec.name, "executed": executed})
+                execute_configured_hotkey_action(self.palette, spec.action)
             except Exception as exc:
-                beta_report.log_exception("Custom hotkey action failed", exc)
+                app_log.log_exception("Custom hotkey action failed", exc)
 
     def _schedule_dispatch(self, spec: HotkeySpec, *, native_focus_checked: bool = False):
         try:
             if self.palette.root and self.palette.root.winfo_exists():
-                triggered_at = time.perf_counter()
                 if spec.requires_premiere_focus and native_focus_checked and not premiere_is_focused():
-                    beta_report.write_event("hotkey_ignored_focus", {"name": spec.name})
                     return
-                callback = lambda spec=spec, started=triggered_at, checked=native_focus_checked: self._dispatch_hotkey(
+                callback = lambda spec=spec, checked=native_focus_checked: self._dispatch_hotkey(
                     spec,
-                    triggered_at=started,
                     focus_verified=checked,
                 )
                 if hasattr(self.palette.root, "post"):
@@ -4383,7 +4026,7 @@ class HotkeyListener:
                 else:
                     self.palette.root.after(0, callback)
         except Exception as exc:
-            beta_report.log_exception("Hotkey dispatch scheduling failed", exc)
+            app_log.log_exception("Hotkey dispatch scheduling failed", exc)
 
     def _hotkey_error_text(self, error_code: int) -> str:
         if not error_code:
@@ -4396,13 +4039,11 @@ class HotkeyListener:
     def _register_native_hotkey(self, user32, spec: HotkeySpec) -> bool:
         if user32.RegisterHotKey(None, spec.id, spec.modifiers, spec.vk):
             self._registered_hotkey_ids.add(spec.id)
-            beta_report.write_event("hotkey_registered", {"name": spec.name})
             return True
 
         error_code = ctypes.get_last_error()
         error_text = self._hotkey_error_text(error_code)
         self._registration_failures.append(spec.name)
-        beta_report.write_event("hotkey_register_failed", {"name": spec.name, "error": error_text})
         if spec.name == "toggle_palette":
             print(f"[Hotkey] Ctrl+Espaco nao registrado: {error_text}")
         else:
@@ -4435,14 +4076,12 @@ class HotkeyListener:
             self._ready_event.set()
             if 1 in self._registered_hotkey_ids:
                 print("[Hotkey] Ctrl+Espaco ativo via RegisterHotKey")
-            beta_report.write_event("hotkey_backend_selected", {"backend": "native_windows"})
 
             while not self._stopping:
                 result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
                 if result == 0:
                     break
                 if result == -1:
-                    beta_report.write_event("hotkey_message_loop_failed", {"error": self._hotkey_error_text(ctypes.get_last_error())})
                     break
                 if msg.message == WM_HOTKEY:
                     spec = self._specs_by_id.get(int(msg.wParam))
@@ -4450,7 +4089,7 @@ class HotkeyListener:
                         self._schedule_dispatch(spec, native_focus_checked=True)
         except Exception as exc:
             self._native_backend_unavailable = True
-            beta_report.log_exception("Native hotkey thread failed", exc)
+            app_log.log_exception("Native hotkey thread failed", exc)
             self._ready_event.set()
         finally:
             if user32 is not None:
@@ -4478,8 +4117,6 @@ class HotkeyListener:
             "<ctrl>+<space>": lambda: self._schedule_dispatch(self._specs_by_id[1]),
             "<ctrl>+q": lambda: self._schedule_dispatch(self._specs_by_id[3]),
         }
-        if ENABLE_DEBUG_HOTKEY and 2 in self._specs_by_id:
-            bindings["<ctrl>+d"] = lambda: self._schedule_dispatch(self._specs_by_id[2])
         for spec in self._specs:
             if spec.callback_name == "custom_action":
                 bindings[hotkey_spec_to_pynput(spec)] = lambda spec=spec: self._schedule_dispatch(spec)
@@ -4490,12 +4127,11 @@ class HotkeyListener:
             print("[Aviso] pynput nao disponivel - hotkeys globais desativadas")
             return
         try:
-            beta_report.write_event("hotkey_backend_selected", {"backend": "pynput_fallback"})
             self._fallback_hotkeys = keyboard.GlobalHotKeys(self._fallback_bindings())
             self._fallback_hotkeys.start()
             print("[Hotkey] fallback pynput ativo")
         except Exception as exc:
-            beta_report.log_exception("pynput fallback hotkey backend failed", exc)
+            app_log.log_exception("pynput fallback hotkey backend failed", exc)
 
     def start(self):
         self._stopping = False
@@ -4514,10 +4150,6 @@ class HotkeyListener:
             self._native_backend_unavailable = False
             self.start()
             failures = tuple(self._registration_failures)
-            beta_report.write_event("hotkeys_reloaded", {
-                "count": len(self._specs),
-                "failures": list(failures),
-            })
             return failures
 
     def stop(self):
@@ -4531,7 +4163,7 @@ class HotkeyListener:
                     user32.PostThreadMessageW.restype = wintypes.BOOL
                     user32.PostThreadMessageW(thread_id, WM_QUIT, 0, 0)
                 except Exception as exc:
-                    beta_report.log_exception("Failed to stop native hotkey thread", exc)
+                    app_log.log_exception("Failed to stop native hotkey thread", exc)
             self._thread.join(timeout=1.0)
             self._thread = None
 
@@ -4547,10 +4179,6 @@ def create_palette() -> "QtEffectPalette":
     return QtEffectPalette()
 
 
-def create_debug_window(palette) -> QtDebugWindow:
-    return QtDebugWindow(palette)
-
-
 # --- Entry point -----------------------------------------------------------------------
 
 def main():
@@ -4564,18 +4192,14 @@ def main():
     print("=" * 52)
     print("  Premiere Pro FX.palette")
     print("  Atalho     : Ctrl+Espaco")
-    print(f"  Debug      : {'Ctrl+D' if ENABLE_DEBUG_HOTKEY else 'menu da system tray'}")
     print("  Encerrar   : Ctrl+Q")
     print(f"  Catalogos  : {DATA_DIR}")
     print(f"  Transporte : ws://localhost:{TRANSPORT_PORT}")
     print("=" * 52)
 
-    beta_report.start_session(APP_DIR, DATA_DIR)
-
     palette = create_palette()
-    debug   = create_debug_window(palette)
-    tray    = SystemTrayController(palette, debug)
-    hotkey  = HotkeyListener(palette, debug)
+    tray    = SystemTrayController(palette)
+    hotkey  = HotkeyListener(palette)
     palette.hotkey_listener = hotkey
     hotkey.start()
     tray.start()
@@ -4584,9 +4208,8 @@ def main():
         palette.run()
     except KeyboardInterrupt:
         print("\n[App] Encerrando...")
-        beta_report.write_event("keyboard_interrupt")
     except Exception as exc:
-        beta_report.log_exception("Unhandled app exception", exc)
+        app_log.log_exception("Unhandled app exception", exc)
         raise
     finally:
         tray.stop()
