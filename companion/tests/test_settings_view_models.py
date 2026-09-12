@@ -4,16 +4,31 @@ from __future__ import annotations
 
 import unittest
 
-from settings_view_models import GeneralSettingsViewModel
+from settings_view_models import ASSIGNED_ONLY, GeneralSettingsViewModel, ShortcutsViewModel
 
 
 class FakeSettingsServices:
+    FAKE_KEYS = ({chr(c) for c in range(ord("A"), ord("Z") + 1)} | {str(d) for d in range(10)}
+                 | {f"F{n}" for n in range(1, 25)} | {"Space", "Num5", "NumAdd"})
+
     def __init__(self):
         self.language = "en"
         self.prefs = {"animations": True, "reconstructEasing": True}
         self.startup = False
         self.startup_allowed = True
         self.calls = []
+        self.labels = [{"name": "Violet", "labelIndex": 0}, {"name": "Iris", "labelIndex": 1}]
+        self.aliases = [{"alias": "gb", "target": "Gaussian Blur"}]
+        self.items = [
+            {"type": "video", "name": "Gaussian Blur", "category": "Blur & Sharpen"},
+            {"type": "audio", "name": "DeNoise", "category": "Noise Reduction"},
+            {"type": "transition_video", "name": "Cross Dissolve", "category": "Dissolve"},
+            {"type": "preset", "name": "Warm Glow", "category": "Presets"},
+            {"type": "project_item", "name": "Interview A"},
+        ]
+        self.hotkeys = []
+        self.premiere = {}
+        self.refused_positions = ()
 
     def current_language(self):
         return self.language
@@ -39,8 +54,44 @@ class FakeSettingsServices:
         self.startup = enabled
         return True
 
+    def premiere_labels(self):
+        return list(self.labels)
+
+    def alias_entries(self):
+        return list(self.aliases)
+
+    def catalog_items(self):
+        return list(self.items)
+
+    def hotkey_entries(self):
+        return [dict(entry) for entry in self.hotkeys]
+
+    def save_hotkey_entries(self, entries):
+        self.calls.append(("save_hotkey_entries", [entry["shortcut"] for entry in entries]))
+        self.hotkeys = [dict(entry) for entry in entries]
+
+    def reload_hotkeys(self):
+        self.calls.append(("reload_hotkeys",))
+        return tuple(self.refused_positions)
+
+    def premiere_shortcut_conflicts(self):
+        return dict(self.premiere)
+
+    def parse_shortcut(self, text):
+        parts = [part for part in str(text or "").split("+") if part]
+        if not parts or parts[-1] not in self.FAKE_KEYS:
+            return None
+        if any(part not in ("Ctrl", "Alt", "Shift", "Win") for part in parts[:-1]):
+            return None
+        return tuple(sorted(parts[:-1])), parts[-1]
+
+    def normalize(self, text):
+        return " ".join(str(text or "").lower().split())
+
     def translate(self, key, **kwargs):
-        return key
+        if not kwargs:
+            return key
+        return key + "|" + "|".join(f"{name}={value}" for name, value in sorted(kwargs.items()))
 
 
 class GeneralSettingsViewModelTests(unittest.TestCase):
@@ -104,6 +155,175 @@ class GeneralSettingsViewModelTests(unittest.TestCase):
         self.vm.refresh()
         self.assertEqual(seen, ["pt"])
         self.assertEqual(self.vm.languageIndex, 1)
+
+
+class ShortcutsViewModelTests(unittest.TestCase):
+    def setUp(self):
+        self.services = FakeSettingsServices()
+        self.vm = ShortcutsViewModel(self.services)
+
+    def rows(self):
+        return self.vm.model.rows()
+
+    def names(self):
+        return [row["name"] for row in self.rows()]
+
+    def key(self, name):
+        return next(row["key"] for row in self.rows() if row["name"] == name)
+
+    def row(self, name):
+        return next(row for row in self.rows() if row["name"] == name)
+
+    def test_catalog_matches_todays_editor(self):
+        self.assertEqual(sorted(self.names()), sorted([
+            "shortcut_action_open_palette", "shortcut_action_nest", "label_select_group", "Violet", "Iris",
+            "gb", "Gaussian Blur", "DeNoise", "Cross Dissolve", "Warm Glow"]))
+        self.assertEqual(self.row("gb")["category"], "shortcuts_cat_aliases")
+        self.assertEqual(self.vm.summary, "shortcuts_summary|assigned=0|count=10")
+
+    def test_sorted_by_category_then_name(self):
+        self.assertEqual(self.names(), [
+            "gb", "DeNoise", "shortcut_action_nest", "shortcut_action_open_palette", "Iris",
+            "label_select_group", "Violet", "Warm Glow", "Cross Dissolve", "Gaussian Blur"])
+
+    def test_orphaned_shortcut_kept_under_custom_and_project_items_dropped(self):
+        self.services.hotkeys = [
+            {"name": "Old alias", "shortcut": "F14", "action": {"type": "apply_search", "query": "zz"}},
+            {"name": "Interview", "shortcut": "F15", "action": {"type": "apply_search", "query": "Interview A"}},
+        ]
+        self.vm.refresh()
+        self.assertEqual(self.row("Old alias")["category"], "shortcuts_cat_custom")
+        self.assertEqual(self.row("Old alias")["shortcut"], "F14")
+        self.assertNotIn("Interview", self.names())
+
+    def test_search_needs_every_token_across_name_category_and_description(self):
+        self.vm.set_query("blur gauss")
+        self.assertEqual(self.names(), ["gb", "Gaussian Blur"])  # the alias matches through its target
+        self.vm.set_query("sharpen")  # the effect's own category (its description)
+        self.assertEqual(self.names(), ["Gaussian Blur"])
+        self.vm.set_query("")
+        self.assertEqual(len(self.rows()), 10)
+
+    def test_category_filter_and_assigned_only(self):
+        codes = [entry["code"] for entry in self.vm.categories]
+        self.assertEqual(codes[0], "")
+        self.assertEqual(codes[-1], ASSIGNED_ONLY)
+        self.vm.set_category("labels")
+        self.assertEqual(self.names(), ["Iris", "label_select_group", "Violet"])
+        self.assertEqual(self.vm.categoryIndex, codes.index("labels"))
+        self.vm.set_category("")
+        self.vm.assign(self.key("DeNoise"), "F13")
+        self.vm.set_category(ASSIGNED_ONLY)
+        self.assertEqual(self.names(), ["DeNoise"])
+
+    def test_captured_combination_is_assigned_and_saved_after_the_delay(self):
+        key = self.key("Gaussian Blur")
+        self.vm.begin_capture(key)
+        self.assertTrue(self.vm.capturing)
+        self.assertEqual(self.vm.capturingKey, key)
+        self.vm.handle_key(0x7C, ctrl=True, alt=False, shift=False, win=False)
+        self.assertFalse(self.vm.capturing)
+        self.assertEqual(self.row("Gaussian Blur")["shortcut"], "Ctrl+F13")
+        self.assertEqual(self.services.calls, [])
+        self.assertTrue(self.vm.save_pending)
+        self.vm.flush()
+        self.assertEqual(self.services.calls, [("save_hotkey_entries", ["Ctrl+F13"]), ("reload_hotkeys",)])
+        self.assertEqual(self.services.hotkeys, [{
+            "name": "Gaussian Blur", "shortcut": "Ctrl+F13", "enabled": True, "requiresPremiereFocus": True,
+            "action": {"type": "apply_search", "query": "Gaussian Blur"}}])
+        self.assertFalse(self.vm.save_pending)
+
+    def test_quick_edits_coalesce_into_one_save(self):
+        self.vm.assign(self.key("DeNoise"), "F13")
+        self.vm.assign(self.key("Cross Dissolve"), "F14")
+        self.vm.flush()
+        self.assertEqual(self.services.calls, [("save_hotkey_entries", ["F13", "F14"]), ("reload_hotkeys",)])
+        self.assertEqual(self.vm.summary, "shortcuts_summary|assigned=2|count=10")
+
+    def test_a_modifier_alone_keeps_capturing(self):
+        self.vm.begin_capture(self.key("DeNoise"))
+        self.vm.handle_key(0x11, ctrl=True, alt=False, shift=False, win=False)
+        self.assertTrue(self.vm.capturing)
+
+    def test_escape_cancels_and_backspace_clears(self):
+        key = self.key("DeNoise")
+        self.vm.assign(key, "F13")
+        self.vm.begin_capture(key)
+        self.vm.handle_key(0x1B, ctrl=False, alt=False, shift=False, win=False)
+        self.assertFalse(self.vm.capturing)
+        self.assertEqual(self.row("DeNoise")["shortcut"], "F13")
+        self.vm.begin_capture(key)
+        self.vm.handle_key(0x08, ctrl=False, alt=False, shift=False, win=False)
+        self.assertFalse(self.row("DeNoise")["assigned"])
+        self.assertEqual(self.row("DeNoise")["shortcut"], "")
+
+    def test_a_key_that_cannot_be_a_hotkey_is_red_and_not_saved(self):
+        self.vm.begin_capture(self.key("DeNoise"))
+        self.vm.handle_key(0x09, ctrl=False, alt=False, shift=True, win=False)  # Shift+Tab
+        row = self.row("DeNoise")
+        self.assertEqual((row["rowState"], row["message"]), ("error", "shortcuts_invalid"))
+        self.assertFalse(row["assigned"])
+        self.assertFalse(self.vm.save_pending)
+
+    def test_reserved_combinations_are_refused(self):
+        self.vm.assign(self.key("DeNoise"), "Ctrl+Q")
+        row = self.row("DeNoise")
+        self.assertEqual(row["rowState"], "error")
+        self.assertEqual(row["message"], "shortcuts_reserved|owner=shortcuts_reserved_quit|shortcut=Ctrl+Q")
+        self.assertFalse(row["assigned"])
+        self.vm.assign(self.key("DeNoise"), "Ctrl+Space")
+        self.assertIn("owner=shortcuts_reserved_palette", self.row("DeNoise")["message"])
+        self.assertFalse(self.vm.save_pending)
+
+    def test_a_combination_used_by_another_action_names_it(self):
+        self.vm.assign(self.key("Gaussian Blur"), "F13")
+        self.vm.flush()
+        self.vm.assign(self.key("Cross Dissolve"), "F13")
+        row = self.row("Cross Dissolve")
+        self.assertEqual(row["message"], "shortcuts_duplicate|name=Gaussian Blur|shortcut=F13")
+        self.assertFalse(row["assigned"])
+        self.assertFalse(self.vm.save_pending)
+
+    def test_a_premiere_collision_is_saved_with_a_warning(self):
+        self.services.premiere = {self.services.parse_shortcut("Ctrl+K"): ("Add Edit", "Razor")}
+        self.vm.refresh()
+        self.vm.assign(self.key("DeNoise"), "Ctrl+K")
+        row = self.row("DeNoise")
+        self.assertTrue(row["assigned"])
+        self.assertEqual(row["rowState"], "warning")
+        self.assertEqual(row["message"], "shortcuts_premiere_conflict|commands=Add Edit, Razor")
+        self.assertTrue(self.vm.save_pending)
+
+    def test_a_combination_windows_refuses_shows_on_its_row(self):
+        self.vm.assign(self.key("DeNoise"), "F13")
+        self.vm.assign(self.key("Cross Dissolve"), "F14")
+        self.services.refused_positions = (1,)
+        self.vm.flush()
+        self.assertEqual(self.row("Cross Dissolve")["rowState"], "error")
+        self.assertEqual(self.row("Cross Dissolve")["message"], "shortcuts_register_failed")
+        self.assertEqual(self.row("DeNoise")["rowState"], "")
+
+    def test_the_enable_switch_saves(self):
+        key = self.key("DeNoise")
+        self.vm.assign(key, "F13")
+        self.vm.flush()
+        self.vm.set_enabled(key, False)
+        self.assertFalse(self.row("DeNoise")["shortcutEnabled"])
+        self.vm.flush()
+        self.assertFalse(self.services.hotkeys[0]["enabled"])
+
+    def test_refresh_keeps_the_search_and_writes_a_pending_save_first(self):
+        self.vm.set_query("blur")
+        self.vm.assign(self.key("Gaussian Blur"), "F13")
+        self.vm.refresh()
+        self.assertEqual(self.names(), ["gb", "Gaussian Blur"])
+        self.assertEqual(self.row("Gaussian Blur")["shortcut"], "F13")
+        self.assertEqual(self.services.calls[0], ("save_hotkey_entries", ["F13"]))
+
+    def test_flush_without_register_only_writes(self):
+        self.vm.assign(self.key("DeNoise"), "F13")
+        self.vm.flush(register=False)
+        self.assertEqual(self.services.calls, [("save_hotkey_entries", ["F13"])])
 
 
 if __name__ == "__main__":

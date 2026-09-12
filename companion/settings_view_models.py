@@ -7,9 +7,12 @@ pattern as the palette's QueryServices. Changes apply immediately -- there is no
 
 from __future__ import annotations
 
+import json
 from typing import Protocol
 
 from PySide6 import QtCore
+
+from shortcut_keys import MODIFIER_VKS, VK_BACK, VK_DELETE, VK_ESCAPE, shortcut_text
 
 LANGUAGES = (("en", "English"), ("pt", "Português"))
 
@@ -22,6 +25,16 @@ class SettingsServices(Protocol):
     def startup_enabled(self) -> bool: ...
     def set_startup_enabled(self, enabled: bool) -> bool: ...  # False when Windows refused
     def translate(self, key: str, **kwargs) -> str: ...
+    # Shortcuts
+    def premiere_labels(self) -> list[dict]: ...           # [{"name", "labelIndex"}]
+    def alias_entries(self) -> list[dict]: ...             # [{"alias", "target"}]
+    def catalog_items(self) -> list[dict]: ...             # the loader's items: {"type", "name", "category"}
+    def hotkey_entries(self) -> list[dict]: ...
+    def save_hotkey_entries(self, entries: list[dict]) -> None: ...
+    def reload_hotkeys(self) -> tuple[int, ...]: ...       # positions of the entries Windows refused
+    def premiere_shortcut_conflicts(self) -> dict: ...     # parse_shortcut(...) -> ("Premiere command", ...)
+    def parse_shortcut(self, text: str): ...               # comparable value, or None when invalid
+    def normalize(self, text: str) -> str: ...
 
 
 class GeneralSettingsViewModel(QtCore.QObject):
@@ -120,3 +133,390 @@ class GeneralSettingsViewModel(QtCore.QObject):
         if getattr(self, attribute) != value:
             setattr(self, attribute, value)
             signal.emit()
+
+
+# --- Shortcuts --------------------------------------------------------------------------
+
+ASSIGNED_ONLY = "__assigned__"
+
+ITEM_TYPE_CATEGORIES = {
+    "video": "video", "audio": "audio", "transition_video": "transitions", "transition_audio": "transitions",
+    "preset": "presets", "favorite_item": "favorites", "generic_item": "fxpalette",
+}
+
+
+def action_key(action: dict) -> str:
+    return json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def build_shortcut_catalog(services) -> tuple[list[dict], dict[str, dict]]:
+    """Every shortcut-capable action -- today's editor's catalog -- and the saved assignments by
+    action key. Project items are left out, along with saved shortcuts that point at one; a saved
+    shortcut whose action is no longer offered (a deleted alias, say) stays, under "custom"."""
+    catalog: dict[str, dict] = {}
+    excluded: set[str] = set()
+
+    def add(name: str, category: str, action: dict, description: str = "") -> None:
+        key = action_key(action)
+        if key not in catalog:
+            catalog[key] = {"key": key, "name": name, "category": category, "action": action,
+                            "description": description}
+
+    translate = services.translate
+    add(translate("shortcut_action_open_palette"), "fxpalette", {"type": "open_search", "query": ""})
+    add(translate("shortcut_action_nest"), "fxpalette", {"type": "nest"})
+    add(translate("label_select_group"), "labels", {"type": "select_label_group"})
+    for label in services.premiere_labels():
+        add(str(label["name"]), "labels", {"type": "label", "labelIndex": int(label["labelIndex"])})
+    for alias in services.alias_entries():
+        add(alias["alias"], "aliases", {"type": "apply_search", "query": alias["alias"]},
+            translate("shortcuts_alias_target", target=alias["target"]))
+    for item in services.catalog_items():
+        item_type, name = str(item.get("type", "")), str(item.get("name") or "")
+        if not name:
+            continue
+        if item_type == "project_item":
+            excluded.add(action_key({"type": "apply_search", "query": name}))
+        elif item_type in ITEM_TYPE_CATEGORIES:
+            add(name, ITEM_TYPE_CATEGORIES[item_type], {"type": "apply_search", "query": name},
+                str(item.get("category", "")))
+
+    assignments: dict[str, dict] = {}
+    for entry in services.hotkey_entries():
+        action = entry.get("action")
+        if not isinstance(action, dict):
+            continue
+        key = action_key(action)
+        if key in excluded and key not in catalog:
+            continue
+        assignments[key] = {
+            "name": str(entry.get("name") or ""),
+            "shortcut": str(entry.get("shortcut") or ""),
+            "enabled": entry.get("enabled", True) is not False,
+            "requiresPremiereFocus": bool(entry.get("requiresPremiereFocus", True)),
+            "action": dict(action),
+        }
+        add(str(entry.get("name") or key), "custom", dict(action))
+    return list(catalog.values()), assignments
+
+
+class ShortcutCatalogModel(QtCore.QAbstractListModel):
+    """The visible command rows for the QML list; the view-model decides what they say."""
+
+    _ROLES = ("key", "name", "category", "shortcut", "assigned", "shortcutEnabled", "rowState", "message")
+    _ROLE_IDS = {QtCore.Qt.ItemDataRole.UserRole + 1 + index: name for index, name in enumerate(_ROLES)}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows: list[dict] = []
+        self._index_by_key: dict[str, int] = {}
+
+    def rowCount(self, parent=QtCore.QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role=QtCore.Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not 0 <= index.row() < len(self._rows):
+            return None
+        name = self._ROLE_IDS.get(role)
+        return self._rows[index.row()][name] if name else None
+
+    def roleNames(self) -> dict:
+        return {role: name.encode() for role, name in self._ROLE_IDS.items()}
+
+    def set_rows(self, rows: list[dict]) -> None:
+        self.beginResetModel()
+        self._rows = list(rows)
+        self._index_by_key = {row["key"]: index for index, row in enumerate(self._rows)}
+        self.endResetModel()
+
+    def update_row(self, row: dict) -> None:
+        index = self._index_by_key.get(row["key"])
+        if index is not None and self._rows[index] != row:
+            self._rows[index] = row
+            model_index = self.index(index)
+            self.dataChanged.emit(model_index, model_index)
+
+    def rows(self) -> list[dict]:
+        return [dict(row) for row in self._rows]
+
+
+class ShortcutsViewModel(QtCore.QObject):
+    """The Shortcuts section: every command, its shortcut, capture, and inline validation.
+
+    A valid change is kept at once and written (plus re-registered) after a short delay, so a
+    burst of edits costs one save and one reload. Problems stay on their row: invalid, reserved
+    or duplicate combinations are not kept; a Premiere collision is kept with a warning; a
+    combination Windows refuses is kept and marked until it changes.
+    """
+
+    SAVE_DELAY_MS = 300
+
+    categoriesChanged = QtCore.Signal()
+    categoryIndexChanged = QtCore.Signal()
+    queryChanged = QtCore.Signal()
+    capturingChanged = QtCore.Signal()
+    summaryChanged = QtCore.Signal()
+
+    def __init__(self, services: SettingsServices, parent=None, save_delay_ms: int = SAVE_DELAY_MS):
+        super().__init__(parent)
+        self._services = services
+        self._model = ShortcutCatalogModel(self)
+        self._catalog: list[dict] = []
+        self._by_key: dict[str, dict] = {}
+        self._assignments: dict[str, dict] = {}
+        self._errors: dict[str, str] = {}
+        self._refused: set[str] = set()
+        self._premiere: dict = {}
+        self._reserved: dict = {}
+        self._categories: list[dict] = []
+        self._category = ""
+        self._query = ""
+        self._capturing_key = ""
+        self._save_pending = False
+        self._save_timer = QtCore.QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(save_delay_ms)
+        self._save_timer.timeout.connect(self.flush)
+        self.refresh()
+
+    # --- properties -----------------------------------------------------------------
+
+    @QtCore.Property(QtCore.QObject, constant=True)
+    def model(self):
+        return self._model
+
+    @QtCore.Property("QVariantList", notify=categoriesChanged)
+    def categories(self) -> list:
+        return [dict(entry) for entry in self._categories]
+
+    @QtCore.Property(int, notify=categoryIndexChanged)
+    def categoryIndex(self) -> int:
+        codes = [entry["code"] for entry in self._categories]
+        return codes.index(self._category) if self._category in codes else 0
+
+    @QtCore.Property(str, notify=queryChanged)
+    def query(self) -> str:
+        return self._query
+
+    @QtCore.Property(bool, notify=capturingChanged)
+    def capturing(self) -> bool:
+        return bool(self._capturing_key)
+
+    @QtCore.Property(str, notify=capturingChanged)
+    def capturingKey(self) -> str:
+        return self._capturing_key
+
+    @QtCore.Property(str, notify=summaryChanged)
+    def summary(self) -> str:
+        return self._services.translate("shortcuts_summary", count=len(self._catalog),
+                                        assigned=len(self._assignments))
+
+    @property
+    def save_pending(self) -> bool:
+        return self._save_pending
+
+    # --- loading and filtering ------------------------------------------------------
+
+    @QtCore.Slot()
+    def refresh(self) -> None:
+        """Rebuild from settings, the catalogs and Premiere's keyboard profile. A pending save is
+        written first; the search and the category filter are kept."""
+        self.flush()
+        self._set_capturing("")
+        services, translate, normalize = self._services, self._services.translate, self._services.normalize
+        catalog, self._assignments = build_shortcut_catalog(services)
+        for item in catalog:
+            item["label"] = translate(f"shortcuts_cat_{item['category']}")
+            item["search"] = normalize(f"{item['name']} {item['label']} {item['description']}")
+        catalog.sort(key=lambda item: (normalize(item["label"]), normalize(item["name"])))
+        self._catalog = catalog
+        self._by_key = {item["key"]: item for item in catalog}
+        self._errors = {}
+        self._refused &= set(self._assignments)
+        self._premiere = services.premiere_shortcut_conflicts()
+        self._reserved = {
+            services.parse_shortcut("Ctrl+Space"): translate("shortcuts_reserved_palette"),
+            services.parse_shortcut("Ctrl+Q"): translate("shortcuts_reserved_quit"),
+        }
+        labels: dict[str, str] = {}
+        for item in catalog:
+            labels.setdefault(item["category"], item["label"])
+        self._categories = (
+            [{"code": "", "label": translate("shortcuts_all_categories")}]
+            + sorted(({"code": code, "label": label} for code, label in labels.items()),
+                     key=lambda entry: normalize(entry["label"]))
+            + [{"code": ASSIGNED_ONLY, "label": translate("shortcuts_assigned_only")}]
+        )
+        if self._category not in {entry["code"] for entry in self._categories}:
+            self._category = ""
+        self.categoriesChanged.emit()
+        self.categoryIndexChanged.emit()
+        self._rebuild_rows()
+        self.summaryChanged.emit()
+
+    @QtCore.Slot(str)
+    def set_query(self, text: str) -> None:
+        if text != self._query:
+            self._query = text
+            self.queryChanged.emit()
+            self._rebuild_rows()
+
+    @QtCore.Slot(str)
+    def set_category(self, code: str) -> None:
+        if code != self._category and code in {entry["code"] for entry in self._categories}:
+            self._category = code
+            self.categoryIndexChanged.emit()
+            self._rebuild_rows()
+
+    # --- capture --------------------------------------------------------------------
+
+    @QtCore.Slot(str)
+    def begin_capture(self, key: str) -> None:
+        if key in self._by_key:
+            self._errors.pop(key, None)
+            self._set_capturing(key)
+
+    @QtCore.Slot()
+    def cancel_capture(self) -> None:
+        self._set_capturing("")
+
+    def handle_key(self, vk: int, *, ctrl: bool, alt: bool, shift: bool, win: bool) -> None:
+        """One key press while capturing (from shortcut_keys.ShortcutKeyFilter)."""
+        key = self._capturing_key
+        if not key:
+            return
+        plain = not (ctrl or alt or shift or win)
+        if plain and vk == VK_ESCAPE:
+            self._set_capturing("")
+        elif plain and vk in (VK_BACK, VK_DELETE):
+            self._set_capturing("")
+            self.clear_shortcut(key)
+        elif vk not in MODIFIER_VKS:
+            self._set_capturing("")
+            self.assign(key, shortcut_text(vk, ctrl=ctrl, alt=alt, shift=shift, win=win) or "")
+
+    def _set_capturing(self, key: str) -> None:
+        previous = self._capturing_key
+        if key == previous:
+            return
+        self._capturing_key = key
+        self.capturingChanged.emit()
+        for changed in (previous, key):
+            if changed:
+                self._refresh_row(changed)
+
+    # --- changes --------------------------------------------------------------------
+
+    @QtCore.Slot(str, str)
+    def assign(self, key: str, shortcut: str) -> None:
+        """Validate one combination; a problem shows on the row and nothing is kept."""
+        item = self._by_key.get(key)
+        if item is None:
+            return
+        translate, parse = self._services.translate, self._services.parse_shortcut
+        self._errors.pop(key, None)
+        parsed = parse(shortcut) if shortcut else None
+        other = None
+        if parsed is not None:
+            other = next((existing for existing, assignment in self._assignments.items()
+                          if existing != key and parse(assignment["shortcut"]) == parsed), None)
+        if parsed is None:
+            self._errors[key] = translate("shortcuts_invalid")
+        elif parsed in self._reserved:
+            self._errors[key] = translate("shortcuts_reserved", shortcut=shortcut, owner=self._reserved[parsed])
+        elif other is not None:
+            owner = self._by_key[other]["name"] if other in self._by_key else self._assignments[other]["name"]
+            self._errors[key] = translate("shortcuts_duplicate", shortcut=shortcut, name=owner)
+        else:
+            previous = self._assignments.get(key)
+            self._assignments[key] = {
+                "name": item["name"],
+                "shortcut": shortcut,
+                "enabled": previous["enabled"] if previous else True,
+                "requiresPremiereFocus": previous["requiresPremiereFocus"] if previous else True,
+                "action": dict(item["action"]),
+            }
+            self._refused.discard(key)
+            self._schedule_save()
+        self._refresh_row(key)
+        self.summaryChanged.emit()
+
+    @QtCore.Slot(str)
+    def clear_shortcut(self, key: str) -> None:
+        self._errors.pop(key, None)
+        self._refused.discard(key)
+        if self._assignments.pop(key, None) is not None:
+            self._schedule_save()
+            self.summaryChanged.emit()
+        self._refresh_row(key)
+
+    @QtCore.Slot(str, bool)
+    def set_enabled(self, key: str, on: bool) -> None:
+        assignment = self._assignments.get(key)
+        if assignment is not None and assignment["enabled"] != bool(on):
+            assignment["enabled"] = bool(on)
+            self._refused.discard(key)
+            self._schedule_save()
+            self._refresh_row(key)
+
+    def _schedule_save(self) -> None:
+        self._save_pending = True
+        self._save_timer.start()
+
+    def flush(self, register: bool = True) -> None:
+        """Write the assignments now and, unless the app is quitting, re-register them."""
+        if not self._save_pending:
+            return
+        self._save_timer.stop()
+        self._save_pending = False
+        order = list(self._assignments)
+        self._services.save_hotkey_entries([dict(self._assignments[key]) for key in order])
+        if not register:
+            return
+        refused_positions = self._services.reload_hotkeys()
+        previously_refused = self._refused
+        self._refused = {order[index] for index in refused_positions if 0 <= index < len(order)}
+        for key in previously_refused | self._refused:
+            self._refresh_row(key)
+
+    # --- rows -----------------------------------------------------------------------
+
+    def _state(self, key: str) -> tuple[str, str]:
+        if key in self._errors:
+            return "error", self._errors[key]
+        if key in self._refused:
+            return "error", self._services.translate("shortcuts_register_failed")
+        assignment = self._assignments.get(key)
+        if assignment and assignment["enabled"]:
+            commands = self._premiere.get(self._services.parse_shortcut(assignment["shortcut"]), ())
+            if commands:
+                return "warning", self._services.translate("shortcuts_premiere_conflict",
+                                                           commands=", ".join(commands[:2]))
+        return "", ""
+
+    def _row(self, item: dict) -> dict:
+        assignment = self._assignments.get(item["key"])
+        state, message = self._state(item["key"])
+        return {
+            "key": item["key"], "name": item["name"], "category": item["label"],
+            "shortcut": assignment["shortcut"] if assignment else "",
+            "assigned": assignment is not None,
+            "shortcutEnabled": bool(assignment and assignment["enabled"]),
+            "rowState": state, "message": message,
+        }
+
+    def _matches(self, item: dict, tokens: list[str]) -> bool:
+        if tokens and not all(token in item["search"] for token in tokens):
+            return False
+        if self._category == ASSIGNED_ONLY:
+            return item["key"] in self._assignments
+        return not self._category or item["category"] == self._category
+
+    def _rebuild_rows(self) -> None:
+        tokens = self._services.normalize(self._query).split()
+        self._model.set_rows([self._row(item) for item in self._catalog if self._matches(item, tokens)])
+
+    def _refresh_row(self, key: str) -> None:
+        item = self._by_key.get(key)
+        if item is not None:
+            self._model.update_row(self._row(item))
