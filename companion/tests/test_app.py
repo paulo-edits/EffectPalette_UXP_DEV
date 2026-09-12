@@ -311,5 +311,43 @@ class LanguageSwitchTests(unittest.TestCase):
         self.assertEqual(app.CURRENT_LANGUAGE, self.original)
 
 
+class HotkeyParsingTests(unittest.TestCase):
+    def test_win_modifier_and_numpad_keys(self):
+        self.assertEqual(app.parse_hotkey_shortcut("Win+Num5"), (app.MOD_NOREPEAT | app.MOD_WIN, 0x65))
+        self.assertEqual(app.parse_hotkey_shortcut("Ctrl+NumAdd"), (app.MOD_NOREPEAT | app.MOD_CONTROL, 0x6B))
+        self.assertEqual(app.parse_hotkey_shortcut("Alt+AbntC1"), (app.MOD_NOREPEAT | app.MOD_ALT, 0xC1))
+
+    def test_every_captured_combination_parses_back_to_its_key(self):
+        import shortcut_keys
+        for vk in range(0x100):
+            text = shortcut_keys.shortcut_text(vk, ctrl=True, shift=True)
+            if text is None:
+                continue
+            self.assertEqual(app.parse_hotkey_shortcut(text),
+                             (app.MOD_NOREPEAT | app.MOD_CONTROL | app.MOD_SHIFT, vk), text)
+
+    def test_keys_pynput_cannot_name_are_left_out_of_its_fallback(self):
+        numpad = app.HotkeySpec(100, "n", app.MOD_NOREPEAT, 0x65, True, "custom_action")
+        self.assertIsNone(app.hotkey_spec_to_pynput(numpad))
+        win = app.HotkeySpec(101, "w", app.MOD_NOREPEAT | app.MOD_WIN, 0x41, True, "custom_action")
+        self.assertEqual(app.hotkey_spec_to_pynput(win), "<cmd>+a")
+
+
+class HotkeyRegistrationFailureTests(unittest.TestCase):
+    def test_refused_custom_entries_are_reported_by_their_position(self):
+        from unittest import mock
+        with mock.patch.object(app, "load_custom_hotkey_specs", return_value=[]):
+            listener = app.HotkeyListener(palette=None)
+
+        class FakeUser32:
+            def RegisterHotKey(self, hwnd, hotkey_id, modifiers, vk):
+                return 0 if hotkey_id in (3, 102) else 1
+
+        for spec_id in (1, 3, 100, 102):
+            spec = app.HotkeySpec(spec_id, f"s{spec_id}", app.MOD_NOREPEAT, 0x41, True, "custom_action")
+            listener._register_native_hotkey(FakeUser32(), spec)
+        self.assertEqual(listener.failed_custom_entry_indexes(), (2,))
+
+
 if __name__ == "__main__":
     unittest.main()

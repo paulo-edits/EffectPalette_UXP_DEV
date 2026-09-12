@@ -28,6 +28,7 @@ from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
+import shortcut_keys
 from settings_view_models import GeneralSettingsViewModel
 from window_chrome import ChromeMetrics, WindowChrome
 
@@ -490,6 +491,7 @@ MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
 MOD_SHIFT = 0x0004
 MOD_NOREPEAT = 0x4000
+MOD_WIN = 0x0008
 VK_SPACE = 0x20
 VK_Q = 0x51
 RESULT_LIMIT = 150
@@ -691,6 +693,7 @@ HOTKEY_MODIFIER_NAMES = {
     "control": MOD_CONTROL,
     "alt": MOD_ALT,
     "shift": MOD_SHIFT,
+    "win": MOD_WIN,
 }
 
 HOTKEY_PUNCTUATION_VKS = {
@@ -719,6 +722,8 @@ def parse_hotkey_shortcut(shortcut: str) -> tuple[int, int] | None:
         vk = ord(key_name.upper())
     elif key_name in HOTKEY_PUNCTUATION_VKS:
         vk = HOTKEY_PUNCTUATION_VKS[key_name]
+    elif key_name in shortcut_keys.EXTRA_KEY_VKS:
+        vk = shortcut_keys.EXTRA_KEY_VKS[key_name]
     elif key_name == "space":
         vk = VK_SPACE
     elif re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", key_name):
@@ -728,7 +733,7 @@ def parse_hotkey_shortcut(shortcut: str) -> tuple[int, int] | None:
     return modifiers, vk
 
 
-def hotkey_spec_to_pynput(spec: HotkeySpec) -> str:
+def hotkey_spec_to_pynput(spec: HotkeySpec) -> str | None:
     parts = []
     if spec.modifiers & MOD_CONTROL:
         parts.append("<ctrl>")
@@ -736,18 +741,25 @@ def hotkey_spec_to_pynput(spec: HotkeySpec) -> str:
         parts.append("<alt>")
     if spec.modifiers & MOD_SHIFT:
         parts.append("<shift>")
+    if spec.modifiers & MOD_WIN:
+        parts.append("<cmd>")
     if spec.vk == VK_SPACE:
         parts.append("<space>")
     elif 0x70 <= spec.vk <= 0x87:
         parts.append(f"<f{spec.vk - 0x70 + 1}>")
     elif spec.vk in HOTKEY_VK_PUNCTUATION:
         parts.append(HOTKEY_VK_PUNCTUATION[spec.vk])
-    else:
+    elif 0x30 <= spec.vk <= 0x39 or 0x41 <= spec.vk <= 0x5A:
         parts.append(chr(spec.vk).lower())
+    else:
+        return None  # numpad / ABNT keys: pynput has no name for them
     return "+".join(parts)
 
 
-def load_custom_hotkey_specs(start_id: int = 100) -> list[HotkeySpec]:
+CUSTOM_HOTKEY_START_ID = 100  # custom spec id = this + the entry's position in "hotkeys"
+
+
+def load_custom_hotkey_specs(start_id: int = CUSTOM_HOTKEY_START_ID) -> list[HotkeySpec]:
     raw_entries = _load_settings_data().get("hotkeys", [])
     if not isinstance(raw_entries, list):
         return []
@@ -4079,6 +4091,7 @@ class HotkeyListener:
         self._native_backend_unavailable = False
         self._reload_lock = threading.Lock()
         self._registration_failures: list[str] = []
+        self._failed_spec_ids: set[int] = set()
 
     def _build_specs(self) -> list[HotkeySpec]:
         specs = [
@@ -4149,6 +4162,7 @@ class HotkeyListener:
         error_code = ctypes.get_last_error()
         error_text = self._hotkey_error_text(error_code)
         self._registration_failures.append(spec.name)
+        self._failed_spec_ids.add(spec.id)
         if spec.name == "toggle_palette":
             print(f"[Hotkey] Ctrl+Espaco nao registrado: {error_text}")
         else:
@@ -4224,7 +4238,9 @@ class HotkeyListener:
         }
         for spec in self._specs:
             if spec.callback_name == "custom_action":
-                bindings[hotkey_spec_to_pynput(spec)] = lambda spec=spec: self._schedule_dispatch(spec)
+                combination = hotkey_spec_to_pynput(spec)
+                if combination is not None:
+                    bindings[combination] = lambda spec=spec: self._schedule_dispatch(spec)
         return bindings
 
     def _start_fallback_backend(self):
@@ -4241,6 +4257,7 @@ class HotkeyListener:
     def start(self):
         self._stopping = False
         self._registration_failures.clear()
+        self._failed_spec_ids.clear()
         if IS_WINDOWS:
             self._start_native_backend()
             return
@@ -4256,6 +4273,11 @@ class HotkeyListener:
             self.start()
             failures = tuple(self._registration_failures)
             return failures
+
+    def failed_custom_entry_indexes(self) -> tuple[int, ...]:
+        """Positions, in the saved "hotkeys" list, of the entries Windows refused to register."""
+        return tuple(sorted(spec_id - CUSTOM_HOTKEY_START_ID for spec_id in self._failed_spec_ids
+                            if spec_id >= CUSTOM_HOTKEY_START_ID))
 
     def stop(self):
         self._stopping = True
