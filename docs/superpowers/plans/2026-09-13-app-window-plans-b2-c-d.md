@@ -2184,10 +2184,11 @@ def _open_folder(path: Path) -> None:
         return str(app_log.LOG_FILE) if app_log.LOG_FILE else ""
 
     def open_log(self) -> None:
-        if app_log.LOG_FILE is None:
+        log_file = app_log.LOG_FILE
+        if log_file is None:
             return
-        target = app_log.LOG_FILE if app_log.LOG_FILE.exists() else app_log.LOG_FILE.parent
-        target.parent.mkdir(parents=True, exist_ok=True) if target is app_log.LOG_FILE else target.mkdir(parents=True, exist_ok=True)
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        target = log_file if log_file.exists() else log_file.parent
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(target)))
 ```
 

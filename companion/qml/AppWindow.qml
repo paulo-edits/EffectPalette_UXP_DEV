@@ -128,8 +128,13 @@ Window {
             visible: win.section === "diagnostics"
             title: i18n.t("section_diagnostics") + i18n.retranslate
             description: i18n.t("section_diagnostics_desc") + i18n.retranslate
-            Text { text: i18n.t("section_coming_soon") + i18n.retranslate; color: Theme.textFaint
-                   font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody }
+            DiagnosticsSection {}
+        }
+
+        // A diagnostic's "Edit shortcuts" action moves the window to that section.
+        Connections {
+            target: diagnostics
+            function onSectionRequested(name) { win.showSection(name) }
         }
     }
 }

@@ -223,6 +223,14 @@ class PaletteBootTests(unittest.TestCase):
             self.assertEqual(len(aliases.model.rows()), before)
             self.palette.app_window.hide()
 
+    def test_diagnostics_section_lists_the_checks(self):
+        self.palette.show_app_window("diagnostics")
+        self._settle(0.1)
+        keys = [row["key"] for row in self.palette.diagnostics_settings.model.rows()]
+        self.assertEqual(keys, ["premiere", "catalog", "uxp_transport", "shortcut_profile", "global_shortcuts",
+                                "executor", "preset_catalog"])
+        self.palette.app_window.hide()
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()

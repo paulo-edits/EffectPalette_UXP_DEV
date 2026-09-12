@@ -34,13 +34,16 @@ class AppWindowShellTests(unittest.TestCase):
         self._settle()
 
     def context(self):
-        from settings_view_models import AliasesViewModel, GeneralSettingsViewModel, ShortcutsViewModel
+        from settings_view_models import (AliasesViewModel, DiagnosticsViewModel, GeneralSettingsViewModel,
+                                          ShortcutsViewModel)
         from test_settings_view_models import FakeSettingsServices
         self.services = FakeSettingsServices()
         self.general = GeneralSettingsViewModel(self.services)
         self.shortcuts = ShortcutsViewModel(self.services)
         self.aliases = AliasesViewModel(self.services)
-        return {"general": self.general, "shortcuts": self.shortcuts, "aliases": self.aliases}
+        self.diagnostics = DiagnosticsViewModel(self.services)
+        return {"general": self.general, "shortcuts": self.shortcuts, "aliases": self.aliases,
+                "diagnostics": self.diagnostics}
 
     def tearDown(self):
         self.host.shutdown()
@@ -351,3 +354,46 @@ class AliasesSectionTests(AppWindowShellTests):
         message = self._find_in(self._rows()[-1], "rowMessage")
         self.assertTrue(message.isVisible())
         self.assertEqual(message.property("text"), "aliases_required")
+
+
+class DiagnosticsSectionTests(AppWindowShellTests):
+    """The shell tests rerun (they expect General first), plus the Diagnostics section's own."""
+
+    def _open(self):
+        self.window.showSection("diagnostics")
+        self._settle(0.1)
+
+    def _row(self, key):
+        def walk(item):
+            for child in item.childItems():
+                if child.objectName() == "diagnosticRow" and child.property("key") == key:
+                    return child
+                found = walk(child)
+                if found is not None:
+                    return found
+            return None
+        return walk(self._find("diagnosticsSection"))
+
+    def test_every_check_is_a_row_with_its_action(self):
+        self._open()
+        self.assertEqual(self._find("diagSummary").property("text"), "diag_summary_attention|count=2")
+        self.assertTrue(self._find_in(self._row("catalog"), "actionButton").isVisible())
+        self.assertFalse(self._find_in(self._row("premiere"), "actionButton").isVisible())
+
+    def test_edit_shortcuts_switches_to_the_shortcuts_section(self):
+        from PySide6 import QtTest
+        self._open()
+        button = self._find_in(self._row("global_shortcuts"), "actionButton")
+        center = button.mapToScene(QtCore.QPointF(button.width() / 2, button.height() / 2)).toPoint()
+        QtTest.QTest.mouseClick(self.window, QtCore.Qt.MouseButton.LeftButton,
+                                QtCore.Qt.KeyboardModifier.NoModifier, center)
+        self._settle(0.1)
+        self.assertEqual(self.window.property("section"), "shortcuts")
+
+    def test_the_log_row_only_in_the_dev_build(self):
+        self._open()
+        self.assertFalse(self._find("logCard").isVisible())
+        self.services.log = r"C:\x\fxpalette.log"
+        self.diagnostics.refresh()
+        self._settle(0.05)
+        self.assertTrue(self._find("logCard").isVisible())

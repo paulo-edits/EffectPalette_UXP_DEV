@@ -30,7 +30,8 @@ from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
 import premiere_names
 import shortcut_keys
-from settings_view_models import AliasesViewModel, GeneralSettingsViewModel, ShortcutsViewModel
+from settings_view_models import (AliasesViewModel, DiagnosticsViewModel, GeneralSettingsViewModel,
+                                  ShortcutsViewModel)
 from shortcut_keys import install_shortcut_capture
 from window_chrome import ChromeMetrics, WindowChrome
 
@@ -2464,6 +2465,11 @@ def premiere_process_is_running() -> bool | None:
     return _premiere_process_via_tasklist()
 
 
+def _open_folder(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(path)))
+
+
 def premiere_is_running() -> bool:
     """Best-effort check that Premiere is running (used by Diagnostics)."""
     process_running = premiere_process_is_running()
@@ -3545,6 +3551,45 @@ class AppSettingsServices:
     def alias_targets(self) -> list[dict]:
         return build_alias_target_catalog(self.palette.loader)
 
+    def diagnostics(self) -> list[dict]:
+        return collect_diagnostics(self.palette)
+
+    def run_diagnostic_action(self, action: str) -> str:
+        if action == "refresh_catalog":
+            self.palette.loader.request_refresh(self.palette.root, self.palette._on_loader_snapshot_ready, force=True)
+        elif action == "open_shortcut_folder":
+            _open_folder(Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents" / "Adobe" / "Premiere Pro")
+        elif action == "open_data_folder":
+            _open_folder(DATA_DIR)
+        elif action == "import_preset_catalog":
+            adapter = self.palette.execution_adapter
+            if not hasattr(adapter, "import_prfpset_catalog"):
+                return tr("diag_import_failed")
+            # Paint the row's "waiting" note before the plugin's file picker blocks this thread.
+            self.palette.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            return tr("diag_import_done") if adapter.import_prfpset_catalog() is not None else tr("diag_import_failed")
+        return ""
+
+    def reload_catalogs(self) -> bool:
+        refresh = getattr(self.palette.execution_adapter, "refresh_catalogs", None)
+        connected = bool(refresh()) if callable(refresh) else False
+        self.palette.loader.request_refresh(self.palette.root, self.palette._on_loader_snapshot_ready, force=True)
+        return connected
+
+    def app_version(self) -> str:
+        return APP_VERSION
+
+    def log_path(self) -> str:
+        return str(app_log.LOG_FILE) if app_log.LOG_FILE else ""
+
+    def open_log(self) -> None:
+        log_file = app_log.LOG_FILE
+        if log_file is None:
+            return
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        target = log_file if log_file.exists() else log_file.parent
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(target)))
+
     def translate(self, key: str, **kwargs) -> str:
         return tr(key, **kwargs)
 
@@ -3586,6 +3631,7 @@ class QtEffectPalette:
         # Built on the window's first open: it reads every catalog and Premiere's keyboard profile.
         self.shortcuts_settings = None
         self.aliases_settings = None
+        self.diagnostics_settings = None
         self._start_file_watcher()
 
     def _build(self):
@@ -3890,6 +3936,8 @@ class QtEffectPalette:
             self.shortcuts_settings.refresh()
         if getattr(self, "aliases_settings", None) is not None:
             self.aliases_settings.refresh_targets()
+        if getattr(self, "diagnostics_settings", None) is not None:
+            self.diagnostics_settings.refresh()
 
     def _manual_refresh(self):
         if self.apply_controller.state in {"busy", "success"}:
@@ -3904,6 +3952,9 @@ class QtEffectPalette:
         print(f"[Watcher] Lista atualizada - {snapshot.count} efeitos")
         # The QML dot binds to vm.connectionState; there is no indicator to poke.
         self.view_model.set_connection_state(snapshot.connection_state)
+        diagnostics = getattr(self, "diagnostics_settings", None)
+        if diagnostics is not None and self.app_window is not None and self.app_window.isVisible():
+            diagnostics.refresh()  # the catalog row changes with every reload
         if self.is_open:
             self._refresh_list()
 
@@ -4013,8 +4064,9 @@ class QtEffectPalette:
         self.aliases_settings = AliasesViewModel(self._settings_services)
         # Aliases are commands in the shortcut catalog too.
         self.aliases_settings.saved.connect(self.shortcuts_settings.refresh)
+        self.diagnostics_settings = DiagnosticsViewModel(self._settings_services)
         return {"general": self.general_settings, "shortcuts": self.shortcuts_settings,
-                "aliases": self.aliases_settings}
+                "aliases": self.aliases_settings, "diagnostics": self.diagnostics_settings}
 
     def show_app_window(self, section: str = "general"):
         self.general_settings.refresh()  # start-up or language may have changed elsewhere
@@ -4024,6 +4076,7 @@ class QtEffectPalette:
         else:
             self.shortcuts_settings.refresh()  # catalogs, aliases or Premiere's profile may have changed
             self.aliases_settings.refresh_targets()
+            self.diagnostics_settings.refresh()
         window = self.app_window
         window.showSection(section)
         first_show = self._app_window_chrome is None
