@@ -34,12 +34,13 @@ class AppWindowShellTests(unittest.TestCase):
         self._settle()
 
     def context(self):
-        from settings_view_models import GeneralSettingsViewModel, ShortcutsViewModel
+        from settings_view_models import AliasesViewModel, GeneralSettingsViewModel, ShortcutsViewModel
         from test_settings_view_models import FakeSettingsServices
         self.services = FakeSettingsServices()
         self.general = GeneralSettingsViewModel(self.services)
         self.shortcuts = ShortcutsViewModel(self.services)
-        return {"general": self.general, "shortcuts": self.shortcuts}
+        self.aliases = AliasesViewModel(self.services)
+        return {"general": self.general, "shortcuts": self.shortcuts, "aliases": self.aliases}
 
     def tearDown(self):
         self.host.shutdown()
@@ -261,3 +262,92 @@ class ShortcutsSectionTests(AppWindowShellTests):
         self._click_in(self._row("Gaussian Blur"), "removeButton")
         self.assertFalse(self._row("Gaussian Blur").property("assigned"))
         self.assertTrue(self.shortcuts.save_pending)
+
+
+class AliasesSectionTests(AppWindowShellTests):
+    """The shell tests rerun (they expect General first), plus the Aliases section's own."""
+
+    def _open(self):
+        self.window.showSection("aliases")
+        self._settle(0.1)
+
+    def _rows(self):
+        found = []
+
+        def walk(item):
+            for child in item.childItems():
+                if child.objectName() == "aliasRow":
+                    found.append(child)
+                walk(child)
+        walk(self._find("aliasList"))
+        return sorted(found, key=lambda row: row.property("rowId"))
+
+    def _click_in_row(self, row, name):
+        from PySide6 import QtTest
+        item = self._find_in(row, name)
+        center = item.mapToScene(QtCore.QPointF(item.width() / 2, item.height() / 2)).toPoint()
+        QtTest.QTest.mouseClick(self.window, QtCore.Qt.MouseButton.LeftButton,
+                                QtCore.Qt.KeyboardModifier.NoModifier, center)
+        self._settle(0.1)
+
+    def _key(self, key):
+        from PySide6 import QtTest
+        QtTest.QTest.keyClick(self.window, key)
+        self._settle(0.05)
+
+    def test_lists_the_saved_aliases(self):
+        self._open()
+        self.assertEqual(self._find("aliasList").property("count"), 1)
+        self.assertEqual(self._find("aliasSummary").property("text"), "aliases_summary|count=1")
+
+    def test_add_appends_a_row_and_focuses_its_alias(self):
+        self._open()
+        self.window.requestActivate()
+        self._click("addAliasButton")
+        self._settle(0.1)
+        self.assertEqual(self._find("aliasList").property("count"), 2)
+        focused = self.window.activeFocusItem()
+        self.assertEqual(focused.parentItem().objectName(), "aliasField")
+
+    def test_typing_reaches_the_view_model(self):
+        self._open()
+        self._find_in(self._rows()[0], "aliasField").setProperty("text", "gauss")
+        self._settle(0.05)
+        self.assertEqual(self.aliases.model.rows()[0]["alias"], "gauss")
+
+    def test_the_target_cell_opens_the_picker_and_a_double_click_picks(self):
+        from PySide6 import QtTest
+        self._open()
+        row_id = self.aliases.add_alias()
+        self.aliases.set_alias(row_id, "cd")
+        self._settle(0.1)
+        self._click_in_row(self._rows()[-1], "targetCell")
+        self.assertTrue(self.aliases.pickerOpen)
+        self.assertTrue(self._find("aliasTargetPanel").isVisible())
+        self._find("targetSearch").setProperty("text", "dissolve")
+        self._settle(0.05)
+        first = self._find("targetList").property("currentItem")
+        center = first.mapToScene(QtCore.QPointF(first.width() / 2, first.height() / 2)).toPoint()
+        QtTest.QTest.mouseDClick(self.window, QtCore.Qt.MouseButton.LeftButton,
+                                 QtCore.Qt.KeyboardModifier.NoModifier, center)
+        self._settle(0.1)
+        self.assertFalse(self.aliases.pickerOpen)
+        self.assertEqual(self.aliases.model.rows()[-1]["target"], "Cross Dissolve")
+
+    def test_escape_closes_the_picker(self):
+        self._open()
+        self.window.requestActivate()
+        self.aliases.open_picker(self.aliases.model.rows()[0]["rowId"])
+        self._settle(0.1)
+        self._key(QtCore.Qt.Key.Key_Escape)
+        self.assertFalse(self.aliases.pickerOpen)
+
+    def test_a_problem_shows_under_the_row(self):
+        self._open()
+        row_id = self.aliases.add_alias()
+        self.aliases.set_alias(row_id, "x")
+        self.aliases.flush()
+        self._settle(0.1)
+        message = self._find_in(self._rows()[-1], "rowMessage")
+        self.assertTrue(message.isVisible())
+        self.assertEqual(message.property("text"), "aliases_required")

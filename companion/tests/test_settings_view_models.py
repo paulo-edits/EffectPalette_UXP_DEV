@@ -451,6 +451,14 @@ class AliasesViewModelTests(unittest.TestCase):
         self.assertEqual(self.vm.kindIndex, 0)
         self.assertEqual(len(self.vm.targets.rows()), 4)
 
+    def test_edits_and_problems_reach_the_list_view(self):
+        changed = []
+        self.vm.model.dataChanged.connect(lambda first, _last, _roles=(): changed.append(first.row()))
+        row_id = self.vm.add_alias()
+        self.vm.set_alias(row_id, "x")
+        self.vm.flush()
+        self.assertEqual(changed.count(1), 2)  # the typed alias, then the "required" note
+
     def test_an_invalid_row_survives_a_targets_refresh(self):
         row_id = self.add("x", "")
         self.vm.flush()

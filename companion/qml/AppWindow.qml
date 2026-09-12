@@ -117,10 +117,10 @@ Window {
             objectName: "page_aliases"
             anchors.fill: parent
             visible: win.section === "aliases"
+            fillsHeight: true
             title: i18n.t("section_aliases") + i18n.retranslate
             description: i18n.t("section_aliases_desc") + i18n.retranslate
-            Text { text: i18n.t("section_coming_soon") + i18n.retranslate; color: Theme.textFaint
-                   font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody }
+            AliasesSection {}
         }
         SectionPage {
             objectName: "page_diagnostics"

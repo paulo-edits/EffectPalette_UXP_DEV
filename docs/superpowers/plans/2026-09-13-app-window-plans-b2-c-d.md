@@ -741,7 +741,10 @@ class DictListModel(QtCore.QAbstractListModel):
 
     def set_rows(self, rows: list[dict]) -> None:
         self.beginResetModel()
-        self._rows = list(rows)
+        # Copies: a view-model that edits its own dicts in place must still reach update_row's
+        # comparison with the old values, or the view is never told. (Found by the Aliases QML
+        # test; guarded by test_edits_and_problems_reach_the_list_view.)
+        self._rows = [dict(row) for row in rows]
         self._index_by_key = {row[self._key_role]: index for index, row in enumerate(self._rows)}
         self.endResetModel()
 
