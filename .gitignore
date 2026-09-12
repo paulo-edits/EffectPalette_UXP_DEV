@@ -11,6 +11,9 @@ companion/data/uxp_presets.json
 # Written by scripts/configure_premiere_shortcuts.ps1 - machine-specific run log.
 companion/data/premiere_shortcut_configuration.log
 
+# DEV-build error log written by companion/app_log.py.
+companion/data/fxpalette.log
+
 
 # Premiere writes this preview-cache folder next to the bundled template .prproj.
 assets/template_project/Adobe Premiere Pro Audio Previews/

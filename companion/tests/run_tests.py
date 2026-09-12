@@ -18,12 +18,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 COMPANION = HERE.parent
 
-# Qt must not need a display (or the user's real settings/telemetry) for these tests.
+# Qt must not need a display, and the tests must never write the user's real log.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
 
-_REPORT_TMP = tempfile.mkdtemp(prefix="fxpalette-tests-")
-os.environ.setdefault("FX_PALETTE_REPORT_DIR", _REPORT_TMP)
+_LOG_TMP = tempfile.mkdtemp(prefix="fxpalette-tests-")
+os.environ.setdefault("FX_PALETTE_LOG_DIR", _LOG_TMP)
 
 if str(COMPANION) not in sys.path:
     sys.path.insert(0, str(COMPANION))
