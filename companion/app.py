@@ -28,6 +28,7 @@ from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
+from window_chrome import ChromeMetrics, WindowChrome
 
 try:
     from pynput import keyboard
@@ -329,6 +330,22 @@ def _retranslate_static_items() -> None:
 STRINGS: dict[str, dict[str, str]] = {
     # Footer hint
     "search_placeholder": {"en": "Search effects, presets, transitions…", "pt": "Buscar efeitos, presets, transições…"},
+    # App window
+    "app_window_title": {"en": "Settings", "pt": "Configurações"},
+    "section_general": {"en": "General", "pt": "Geral"},
+    "section_shortcuts": {"en": "Shortcuts", "pt": "Atalhos"},
+    "section_aliases": {"en": "Aliases", "pt": "Aliases"},
+    "section_diagnostics": {"en": "Diagnostics", "pt": "Diagnóstico"},
+    "section_general_desc": {"en": "How FX.palette looks and behaves. Changes apply immediately.",
+                             "pt": "Aparência e comportamento do FX.palette. As mudanças valem na hora."},
+    "section_shortcuts_desc": {"en": "Pick an action and press the keys. F13–F24 work well with Stream Deck.",
+                               "pt": "Escolha uma ação e pressione as teclas. F13–F24 funcionam bem com o Stream Deck."},
+    "section_aliases_desc": {"en": "Short names for effects, presets, labels and actions.",
+                             "pt": "Nomes curtos para efeitos, presets, labels e ações."},
+    "section_diagnostics_desc": {"en": "Checks that FX.palette can reach Premiere, and fixes for what it can't.",
+                                 "pt": "Verifica se o FX.palette alcança o Premiere, e como corrigir o que falhar."},
+    "section_coming_soon": {"en": "This section arrives in a later step.", "pt": "Esta seção chega em uma próxima etapa."},
+    "tray_app_window_preview": {"en": "App window (preview)", "pt": "Janela do app (prévia)"},
     # Result-row type badges
     "type_effect": {"en": "Effect", "pt": "Efeito"},
     "type_preset": {"en": "Preset", "pt": "Preset"},
@@ -3355,6 +3372,8 @@ class QtEffectPalette:
         self._apply_started_at = None
         self._pending_nest_effect = None
         self._exiting = False
+        self.app_window = None
+        self._app_window_chrome = None
         self._build()
         self._start_file_watcher()
 
@@ -3770,6 +3789,27 @@ class QtEffectPalette:
     def toggle(self):
         self.hide() if self.is_open else self.show()
 
+    def _app_window_context(self) -> dict:
+        """Section view-models the app window binds to; set before AppWindow.qml loads."""
+        return {}
+
+    def show_app_window(self, section: str = "general"):
+        if self.app_window is None:
+            self.app_window = self.qml_host.load_app_window(self._app_window_context())
+        window = self.app_window
+        window.showSection(section)
+        first_show = self._app_window_chrome is None
+        window.show()
+        if first_show:
+            # The native frame is only replaced once the window has a real handle.
+            self._app_window_chrome = WindowChrome(window, ChromeMetrics(
+                title_height=int(window.property("chromeTitleHeight")),
+                button_width=int(window.property("chromeButtonWidth")),
+            ))
+            self._app_window_chrome.attach()
+        window.raise_()
+        window.requestActivate()
+
     def request_exit(self):
         if self._exiting:
             return
@@ -3859,6 +3899,9 @@ class SystemTrayController:
     def _toggle_palette(self, icon=None, item=None):
         self._run_on_ui(self.palette.toggle)
 
+    def _show_app_window(self, icon=None, item=None):
+        self._run_on_ui(lambda: self.palette.show_app_window("general"))
+
     def _show_settings(self, icon=None, item=None):
         editor = getattr(self.palette, "show_settings_center", None)
         if callable(editor):
@@ -3920,6 +3963,9 @@ class SystemTrayController:
                 pystray.MenuItem(lambda item: tr("tray_toggle_palette"), self._toggle_palette),
                 pystray.MenuItem(lambda item: tr("tray_settings"), self._show_settings),
                 pystray.MenuItem(lambda item: tr("tray_edit_hotkeys"), self._edit_hotkeys),
+                # DEV builds only, until the tray's real entries switch to this window.
+                pystray.MenuItem(lambda item: tr("tray_app_window_preview"), self._show_app_window,
+                                 visible=app_log.DEV_BUILD),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
                     lambda item: tr("tray_language"),

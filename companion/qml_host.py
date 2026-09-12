@@ -62,6 +62,24 @@ class QmlPaletteHost(QtCore.QObject):
         if self._translator is not None:
             self._translator.retranslateChanged.emit()
 
+    def load_app_window(self, context: dict | None = None):
+        """Load AppWindow.qml into the palette's engine: one engine, one Theme, one i18n.
+
+        Context properties (the section view-models) must exist before the load, or the
+        first binding pass reports them undefined.
+        """
+        if self.engine is None:
+            raise RuntimeError("load() the palette before the app window")
+        root_context = self.engine.rootContext()
+        for name, value in (context or {}).items():
+            root_context.setContextProperty(name, value)
+        before = len(self.engine.rootObjects())
+        self.engine.load(QtCore.QUrl.fromLocalFile(str(QML_DIR / "AppWindow.qml")))
+        roots = self.engine.rootObjects()
+        if len(roots) == before:
+            raise RuntimeError(f"AppWindow.qml failed to load: {self.warnings}")
+        return roots[-1]
+
     def shutdown(self) -> None:
         """Tear the engine down deterministically.
 

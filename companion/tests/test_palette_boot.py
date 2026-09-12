@@ -150,6 +150,22 @@ class PaletteBootTests(unittest.TestCase):
                 self._settle(0.2)
             save.assert_not_called()
 
+    def test_app_window_opens_on_the_requested_section(self):
+        self.palette.show_app_window("shortcuts")
+        self._settle(0.2)
+        window = self.palette.app_window
+        self.assertIsNotNone(window)
+        self.assertTrue(window.isVisible())
+        self.assertEqual(window.property("section"), "shortcuts")
+        # A second call reuses the same window.
+        self.palette.show_app_window("general")
+        self._settle(0.1)
+        self.assertIs(self.palette.app_window, window)
+        self.assertEqual(window.property("section"), "general")
+        window.close()
+        self._settle(0.1)
+        self.assertFalse(window.isVisible())
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()
