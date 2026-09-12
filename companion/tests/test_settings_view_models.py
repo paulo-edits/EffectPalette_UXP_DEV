@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from settings_view_models import ASSIGNED_ONLY, GeneralSettingsViewModel, ShortcutsViewModel
+from settings_view_models import ASSIGNED_ONLY, AliasesViewModel, GeneralSettingsViewModel, ShortcutsViewModel
 
 
 class FakeSettingsServices:
@@ -92,6 +92,25 @@ class FakeSettingsServices:
         if not kwargs:
             return key
         return key + "|" + "|".join(f"{name}={value}" for name, value in sorted(kwargs.items()))
+
+    def save_alias_entries(self, entries):
+        self.calls.append(("save_alias_entries", [(entry["alias"], entry["target"]) for entry in entries]))
+        self.aliases = [dict(entry) for entry in entries]
+
+    def alias_target_exists(self, target, entries):
+        chain = {self.normalize(entry["alias"]): entry["target"] for entry in entries}
+        resolved, seen = target, set()
+        while self.normalize(resolved) in chain and self.normalize(resolved) not in seen:
+            seen.add(self.normalize(resolved))
+            resolved = chain[self.normalize(resolved)]
+        known = {self.normalize(item["name"]) for item in self.items if item["type"] != "project_item"}
+        return self.normalize(resolved) in known
+
+    def alias_targets(self):
+        kinds = {"video": "video_effects", "audio": "audio_effects", "transition_video": "transitions",
+                 "preset": "presets"}
+        return [{"name": item["name"], "category": item.get("category", ""), "query": item["name"],
+                 "kind": kinds[item["type"]]} for item in self.items if item["type"] in kinds]
 
 
 class GeneralSettingsViewModelTests(unittest.TestCase):
@@ -324,6 +343,119 @@ class ShortcutsViewModelTests(unittest.TestCase):
         self.vm.assign(self.key("DeNoise"), "F13")
         self.vm.flush(register=False)
         self.assertEqual(self.services.calls, [("save_hotkey_entries", ["F13"])])
+
+
+class AliasesViewModelTests(unittest.TestCase):
+    def setUp(self):
+        self.services = FakeSettingsServices()
+        self.vm = AliasesViewModel(self.services)
+        self.saved = []
+        self.vm.saved.connect(lambda: self.saved.append(True))
+
+    def rows(self):
+        return self.vm.model.rows()
+
+    def row(self, row_id):
+        return next(row for row in self.rows() if row["rowId"] == row_id)
+
+    def add(self, alias, target):
+        row_id = self.vm.add_alias()
+        self.vm.set_alias(row_id, alias)
+        self.vm.set_target(row_id, target)
+        return row_id
+
+    def test_loads_the_saved_aliases(self):
+        self.assertEqual([(r["alias"], r["target"], r["rowState"]) for r in self.rows()],
+                         [("gb", "Gaussian Blur", "")])
+        self.assertEqual(self.vm.summary, "aliases_summary|count=1")
+
+    def test_a_new_alias_is_saved_after_the_delay(self):
+        self.add("cd", "Cross Dissolve")
+        self.assertEqual(self.services.calls, [])
+        self.assertTrue(self.vm.save_pending)
+        self.vm.flush()
+        self.assertEqual(self.services.calls,
+                         [("save_alias_entries", [("gb", "Gaussian Blur"), ("cd", "Cross Dissolve")])])
+        self.assertEqual(self.saved, [True])
+
+    def test_a_blank_new_row_is_not_an_error_and_not_saved(self):
+        row_id = self.vm.add_alias()
+        self.vm.flush()
+        self.assertEqual(self.row(row_id)["rowState"], "")
+        self.assertEqual(self.services.calls, [])
+
+    def test_an_incomplete_row_is_marked_and_not_saved(self):
+        row_id = self.vm.add_alias()
+        self.vm.set_alias(row_id, "x")
+        self.vm.flush()
+        self.assertEqual((self.row(row_id)["rowState"], self.row(row_id)["message"]), ("error", "aliases_required"))
+        self.assertEqual(self.services.calls, [])
+
+    def test_a_duplicate_alias_is_marked(self):
+        row_id = self.add("GB", "DeNoise")
+        self.vm.flush()
+        self.assertEqual(self.row(row_id)["message"], "aliases_duplicate|alias=GB")
+        self.assertEqual(self.rows()[0]["rowState"], "")
+        self.assertEqual(self.services.calls, [])
+
+    def test_a_cycle_is_marked(self):
+        first, second = self.add("aa", "bb"), self.add("bb", "aa")
+        self.vm.flush()
+        self.assertEqual(self.row(first)["message"], "aliases_cycle")
+        self.assertEqual(self.row(second)["message"], "aliases_cycle")
+
+    def test_a_target_the_search_cannot_find_is_marked(self):
+        row_id = self.add("zz", "Nothing Here")
+        self.vm.flush()
+        self.assertEqual(self.row(row_id)["message"], "aliases_target_missing|target=Nothing Here")
+
+    def test_an_alias_of_an_alias_is_valid(self):
+        self.add("g2", "gb")
+        self.vm.flush()
+        self.assertEqual(self.services.calls[0][1], [("gb", "Gaussian Blur"), ("g2", "gb")])
+
+    def test_fixing_a_row_saves_it(self):
+        row_id = self.add("dn", "Nope")
+        self.vm.flush()
+        self.vm.set_target(row_id, "DeNoise")
+        self.vm.flush()
+        self.assertEqual(self.row(row_id)["rowState"], "")
+        self.assertEqual(self.services.calls, [("save_alias_entries", [("gb", "Gaussian Blur"), ("dn", "DeNoise")])])
+
+    def test_removing_saves(self):
+        self.vm.remove(self.rows()[0]["rowId"])
+        self.vm.flush()
+        self.assertEqual(self.services.calls, [("save_alias_entries", [])])
+        self.assertEqual(self.vm.summary, "aliases_summary|count=0")
+
+    def test_the_picker_filters_and_picks(self):
+        row_id = self.vm.add_alias()
+        self.vm.set_alias(row_id, "cd")
+        self.vm.open_picker(row_id)
+        self.assertTrue(self.vm.pickerOpen)
+        self.vm.set_picker_query("dissolve")
+        self.assertEqual([t["name"] for t in self.vm.targets.rows()], ["Cross Dissolve"])
+        self.vm.set_picker_query("")
+        self.vm.set_picker_kind("audio_effects")
+        self.assertEqual([t["name"] for t in self.vm.targets.rows()], ["DeNoise"])
+        self.vm.pick("Cross Dissolve")
+        self.assertFalse(self.vm.pickerOpen)
+        self.assertEqual(self.row(row_id)["target"], "Cross Dissolve")
+        self.assertEqual(self.services.calls[-1][0], "save_alias_entries")
+
+    def test_opening_the_picker_resets_its_filter(self):
+        self.vm.open_picker(self.rows()[0]["rowId"])
+        self.vm.set_picker_kind("presets")
+        self.vm.close_picker()
+        self.vm.open_picker(self.rows()[0]["rowId"])
+        self.assertEqual(self.vm.kindIndex, 0)
+        self.assertEqual(len(self.vm.targets.rows()), 4)
+
+    def test_an_invalid_row_survives_a_targets_refresh(self):
+        row_id = self.add("x", "")
+        self.vm.flush()
+        self.vm.refresh_targets()
+        self.assertEqual(self.row(row_id)["message"], "aliases_required")
 
 
 if __name__ == "__main__":

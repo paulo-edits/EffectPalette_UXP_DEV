@@ -1094,8 +1094,7 @@ class AliasesSectionTests(AppWindowShellTests):
         self.assertTrue(self._find("aliasTargetPanel").isVisible())
         self._find("targetSearch").setProperty("text", "dissolve")
         self._settle(0.05)
-        view = self._find("targetList")
-        first = view.property("currentItem") or view.itemAtIndex(0)
+        first = self._find("targetList").property("currentItem")
         center = first.mapToScene(QtCore.QPointF(first.width() / 2, first.height() / 2)).toPoint()
         QtTest.QTest.mouseDClick(self.window, QtCore.Qt.MouseButton.LeftButton,
                                  QtCore.Qt.KeyboardModifier.NoModifier, center)

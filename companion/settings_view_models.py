@@ -35,6 +35,10 @@ class SettingsServices(Protocol):
     def premiere_shortcut_conflicts(self) -> dict: ...     # parse_shortcut(...) -> ("Premiere command", ...)
     def parse_shortcut(self, text: str): ...               # comparable value, or None when invalid
     def normalize(self, text: str) -> str: ...
+    # Aliases
+    def save_alias_entries(self, entries: list[dict]) -> None: ...
+    def alias_target_exists(self, target: str, entries: list[dict]) -> bool: ...  # the search finds it
+    def alias_targets(self) -> list[dict]: ...             # [{"name", "category", "query", "kind"}]
 
 
 class GeneralSettingsViewModel(QtCore.QObject):
@@ -200,16 +204,16 @@ def build_shortcut_catalog(services) -> tuple[list[dict], dict[str, dict]]:
     return list(catalog.values()), assignments
 
 
-class ShortcutCatalogModel(QtCore.QAbstractListModel):
-    """The visible command rows for the QML list; the view-model decides what they say."""
+class DictListModel(QtCore.QAbstractListModel):
+    """Rows as plain dicts for a QML list; `key_role` identifies a row for in-place updates."""
 
-    _ROLES = ("key", "name", "category", "shortcut", "assigned", "shortcutEnabled", "rowState", "message")
-    _ROLE_IDS = {QtCore.Qt.ItemDataRole.UserRole + 1 + index: name for index, name in enumerate(_ROLES)}
-
-    def __init__(self, parent=None):
+    def __init__(self, roles: tuple[str, ...], key_role: str, parent=None):
         super().__init__(parent)
+        self._roles = roles
+        self._key_role = key_role
+        self._role_ids = {QtCore.Qt.ItemDataRole.UserRole + 1 + index: name for index, name in enumerate(roles)}
         self._rows: list[dict] = []
-        self._index_by_key: dict[str, int] = {}
+        self._index_by_key: dict = {}
 
     def rowCount(self, parent=QtCore.QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self._rows)
@@ -217,20 +221,20 @@ class ShortcutCatalogModel(QtCore.QAbstractListModel):
     def data(self, index, role=QtCore.Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or not 0 <= index.row() < len(self._rows):
             return None
-        name = self._ROLE_IDS.get(role)
+        name = self._role_ids.get(role)
         return self._rows[index.row()][name] if name else None
 
     def roleNames(self) -> dict:
-        return {role: name.encode() for role, name in self._ROLE_IDS.items()}
+        return {role: name.encode() for role, name in self._role_ids.items()}
 
     def set_rows(self, rows: list[dict]) -> None:
         self.beginResetModel()
         self._rows = list(rows)
-        self._index_by_key = {row["key"]: index for index, row in enumerate(self._rows)}
+        self._index_by_key = {row[self._key_role]: index for index, row in enumerate(self._rows)}
         self.endResetModel()
 
     def update_row(self, row: dict) -> None:
-        index = self._index_by_key.get(row["key"])
+        index = self._index_by_key.get(row[self._key_role])
         if index is not None and self._rows[index] != row:
             self._rows[index] = row
             model_index = self.index(index)
@@ -238,6 +242,14 @@ class ShortcutCatalogModel(QtCore.QAbstractListModel):
 
     def rows(self) -> list[dict]:
         return [dict(row) for row in self._rows]
+
+
+class ShortcutCatalogModel(DictListModel):
+    """The visible command rows for the QML list; the view-model decides what they say."""
+
+    def __init__(self, parent=None):
+        super().__init__(("key", "name", "category", "shortcut", "assigned", "shortcutEnabled", "rowState",
+                          "message"), "key", parent)
 
 
 class ShortcutsViewModel(QtCore.QObject):
@@ -520,3 +532,260 @@ class ShortcutsViewModel(QtCore.QObject):
         item = self._by_key.get(key)
         if item is not None:
             self._model.update_row(self._row(item))
+
+
+# --- Aliases ----------------------------------------------------------------------------
+
+ALIAS_KINDS = ("all", "actions", "labels", "video_effects", "audio_effects", "transitions", "presets",
+               "favorites", "generic_items")
+
+
+class AliasesViewModel(QtCore.QObject):
+    """The Aliases section: short names for search queries, edited in place and saved as you go.
+
+    Every change is checked a moment later, so a burst of typing costs one pass: alias and target
+    both filled, no duplicate alias, no cycle, a target the search finds. Rows that pass are
+    written; a row with a problem stays here, marked, and is not saved until it is fixed.
+    """
+
+    SAVE_DELAY_MS = 400
+
+    rowAdded = QtCore.Signal(int)
+    saved = QtCore.Signal()
+    summaryChanged = QtCore.Signal()
+    pickerChanged = QtCore.Signal()
+    pickerFilterChanged = QtCore.Signal()
+    kindsChanged = QtCore.Signal()
+
+    def __init__(self, services: SettingsServices, parent=None, save_delay_ms: int = SAVE_DELAY_MS):
+        super().__init__(parent)
+        self._services = services
+        self._model = DictListModel(("rowId", "alias", "target", "rowState", "message"), "rowId", self)
+        self._targets_model = DictListModel(("name", "category", "query"), "query", self)
+        self._rows: list[dict] = []
+        self._next_id = 1
+        self._saved: list[dict] = []
+        self._targets: list[dict] = []
+        self._kinds: list[dict] = []
+        self._picker_row = 0
+        self._picker_query = ""
+        self._picker_kind = "all"
+        self._save_pending = False
+        self._save_timer = QtCore.QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(save_delay_ms)
+        self._save_timer.timeout.connect(self.flush)
+        for entry in services.alias_entries():
+            self._rows.append(self._new_row(entry["alias"], entry["target"]))
+        self._saved = self._entries(self._rows)
+        self._model.set_rows(self._rows)
+        self.refresh_targets()
+
+    # --- properties -----------------------------------------------------------------
+
+    @QtCore.Property(QtCore.QObject, constant=True)
+    def model(self):
+        return self._model
+
+    @QtCore.Property(QtCore.QObject, constant=True)
+    def targets(self):
+        return self._targets_model
+
+    @QtCore.Property(str, notify=summaryChanged)
+    def summary(self) -> str:
+        count = sum(1 for row in self._rows if row["alias"].strip() or row["target"].strip())
+        return self._services.translate("aliases_summary", count=count)
+
+    @QtCore.Property(bool, notify=pickerChanged)
+    def pickerOpen(self) -> bool:
+        return bool(self._picker_row)
+
+    @QtCore.Property(int, notify=pickerChanged)
+    def pickerRowId(self) -> int:
+        return self._picker_row
+
+    @QtCore.Property("QVariantList", notify=kindsChanged)
+    def kinds(self) -> list:
+        return [dict(entry) for entry in self._kinds]
+
+    @QtCore.Property(int, notify=pickerFilterChanged)
+    def kindIndex(self) -> int:
+        return ALIAS_KINDS.index(self._picker_kind)
+
+    @property
+    def save_pending(self) -> bool:
+        return self._save_pending
+
+    # --- rows -----------------------------------------------------------------------
+
+    def _new_row(self, alias: str = "", target: str = "") -> dict:
+        row = {"rowId": self._next_id, "alias": alias, "target": target, "rowState": "", "message": ""}
+        self._next_id += 1
+        return row
+
+    @staticmethod
+    def _entries(rows: list[dict]) -> list[dict]:
+        return [{"alias": row["alias"].strip(), "target": row["target"].strip()} for row in rows]
+
+    def _find(self, row_id: int) -> dict | None:
+        return next((row for row in self._rows if row["rowId"] == row_id), None)
+
+    @QtCore.Slot(result=int)
+    def add_alias(self) -> int:
+        row = self._new_row()
+        self._rows.append(row)
+        self._model.set_rows(self._rows)
+        self.summaryChanged.emit()
+        self.rowAdded.emit(row["rowId"])
+        return row["rowId"]
+
+    @QtCore.Slot(int, str)
+    def set_alias(self, row_id: int, text: str) -> None:
+        self._edit(row_id, "alias", text)
+
+    @QtCore.Slot(int, str)
+    def set_target(self, row_id: int, query: str) -> None:
+        self._edit(row_id, "target", query)
+
+    def _edit(self, row_id: int, field: str, value: str) -> None:
+        row = self._find(row_id)
+        if row is None or row[field] == value:
+            return
+        row[field] = value
+        self._model.update_row(dict(row))
+        self.summaryChanged.emit()
+        self._schedule_save()
+
+    @QtCore.Slot(int)
+    def remove(self, row_id: int) -> None:
+        self._rows = [row for row in self._rows if row["rowId"] != row_id]
+        if self._picker_row == row_id:
+            self.close_picker()
+        self._model.set_rows(self._rows)
+        self.summaryChanged.emit()
+        self._schedule_save()
+
+    def _schedule_save(self) -> None:
+        self._save_pending = True
+        self._save_timer.start()
+
+    def flush(self) -> None:
+        """Check every row, mark the problems, and write the rows that pass (when they changed)."""
+        if not self._save_pending:
+            return
+        self._save_timer.stop()
+        self._save_pending = False
+        problems = self._validate()
+        self._apply(problems)
+        valid = self._entries([row for row in self._rows if row["rowId"] not in problems
+                               and row["alias"].strip() and row["target"].strip()])
+        if valid != self._saved:
+            self._services.save_alias_entries(valid)
+            self._saved = valid
+            self.saved.emit()
+
+    def _apply(self, problems: dict[int, str]) -> None:
+        for row in self._rows:
+            message = problems.get(row["rowId"], "")
+            row["rowState"], row["message"] = ("error" if message else ""), message
+            self._model.update_row(dict(row))
+
+    def _validate(self) -> dict[int, str]:
+        translate, normalize = self._services.translate, self._services.normalize
+        problems: dict[int, str] = {}
+        filled = []
+        for row in self._rows:
+            alias, target = row["alias"].strip(), row["target"].strip()
+            if not alias and not target:
+                continue
+            if not alias or not target:
+                problems[row["rowId"]] = translate("aliases_required")
+            else:
+                filled.append(row)
+        unique, seen = [], set()
+        for row in filled:
+            name = normalize(row["alias"])
+            if name in seen:
+                problems[row["rowId"]] = translate("aliases_duplicate", alias=row["alias"].strip())
+            else:
+                seen.add(name)
+                unique.append(row)
+        chain = {normalize(row["alias"]): normalize(row["target"]) for row in unique}
+        for row in unique:
+            current = normalize(row["alias"])
+            visited = {current}
+            while current in chain:
+                current = chain[current]
+                if current in visited:
+                    problems[row["rowId"]] = translate("aliases_cycle")
+                    break
+                visited.add(current)
+        entries = self._entries([row for row in unique if row["rowId"] not in problems])
+        for row in unique:
+            if row["rowId"] not in problems and not self._services.alias_target_exists(row["target"].strip(), entries):
+                problems[row["rowId"]] = translate("aliases_target_missing", target=row["target"].strip())
+        return problems
+
+    # --- the target picker ----------------------------------------------------------
+
+    @QtCore.Slot()
+    def refresh_targets(self) -> None:
+        """Reload the pickable targets and re-check the rows (catalogs and language may have changed)."""
+        translate = self._services.translate
+        self._targets = self._services.alias_targets()
+        self._kinds = [{"code": code, "label": translate(f"aliases_kind_{code}")} for code in ALIAS_KINDS]
+        self.kindsChanged.emit()
+        self._filter_targets()
+        if any(row["alias"].strip() or row["target"].strip() for row in self._rows):
+            self._apply(self._validate())
+        self.summaryChanged.emit()
+
+    @QtCore.Slot(int)
+    def open_picker(self, row_id: int) -> None:
+        if self._find(row_id) is None:
+            return
+        self._picker_row = row_id
+        self._picker_query, self._picker_kind = "", "all"
+        self.pickerFilterChanged.emit()
+        self._filter_targets()
+        self.pickerChanged.emit()
+
+    @QtCore.Slot()
+    def close_picker(self) -> None:
+        if self._picker_row:
+            self._picker_row = 0
+            self.pickerChanged.emit()
+
+    @QtCore.Slot(str)
+    def set_picker_query(self, text: str) -> None:
+        if text != self._picker_query:
+            self._picker_query = text
+            self._filter_targets()
+
+    @QtCore.Slot(str)
+    def set_picker_kind(self, code: str) -> None:
+        if code in ALIAS_KINDS and code != self._picker_kind:
+            self._picker_kind = code
+            self.pickerFilterChanged.emit()
+            self._filter_targets()
+
+    @QtCore.Slot(str)
+    def pick(self, query: str) -> None:
+        row_id = self._picker_row
+        if not row_id:
+            return
+        self.close_picker()
+        self.set_target(row_id, query)
+        self.flush()
+
+    def _filter_targets(self) -> None:
+        normalize = self._services.normalize
+        tokens = normalize(self._picker_query).split()
+        rows = []
+        for target in self._targets:
+            if self._picker_kind != "all" and target.get("kind") != self._picker_kind:
+                continue
+            haystack = normalize(f"{target['name']} {target['category']}")
+            if all(token in haystack for token in tokens):
+                rows.append({"name": target["name"], "category": target["category"], "query": target["query"]})
+        self._targets_model.set_rows(rows)
