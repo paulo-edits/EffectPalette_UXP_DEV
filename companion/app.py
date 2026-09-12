@@ -28,6 +28,7 @@ from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
+import premiere_names
 import shortcut_keys
 from settings_view_models import GeneralSettingsViewModel, ShortcutsViewModel
 from shortcut_keys import install_shortcut_capture
@@ -381,6 +382,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "shortcuts_hint": {"en": "Select a command and press Enter, or click its shortcut. Esc cancels, Backspace clears.",
                        "pt": "Selecione um comando e pressione Enter, ou clique no atalho. Esc cancela, Backspace remove."},
     "shortcuts_press_keys": {"en": "Press keys…", "pt": "Pressione as teclas…"},
+    "shortcuts_remove": {"en": "Remove shortcut", "pt": "Remover atalho"},
     "shortcuts_summary": {"en": "{count} commands · {assigned} assigned", "pt": "{count} comandos · {assigned} atribuídos"},
     "shortcuts_invalid": {"en": "That key can't be used in a shortcut.", "pt": "Essa tecla não pode ser usada em um atalho."},
     "shortcuts_reserved": {"en": "{shortcut} is reserved for {owner}.", "pt": "{shortcut} é reservado para {owner}."},
@@ -511,6 +513,9 @@ WATCH_INTERVAL = 3.0
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+EVENT_SYSTEM_FOREGROUND = 0x0003
+WINEVENT_OUTOFCONTEXT = 0x0000
 PROCESSENTRY32W_MAX_PATH = 260
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
@@ -966,6 +971,45 @@ def native_window_process_id(hwnd: int | None) -> int | None:
         return int(process_id.value) if process_id.value else None
     except Exception:
         return None
+
+
+def native_process_image_name(process_id: int | None) -> str | None:
+    """The executable's file name for a process id, or None when Windows won't say."""
+    if not IS_WINDOWS or not process_id:
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                        ctypes.POINTER(wintypes.DWORD)]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(process_id))
+        if not handle:
+            return None
+        try:
+            size = wintypes.DWORD(1024)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                return None
+            return Path(buffer.value).name
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def is_premiere_process_name(name: str | None) -> bool:
+    return bool(name) and name.lower() in {process.lower() for process in PREMIERE_PROCESS_NAMES}
+
+
+def window_is_premiere(hwnd: int | None) -> bool:
+    """Whether a window belongs to Premiere's process -- its floating panels and dialogs too."""
+    name = native_process_image_name(native_window_process_id(hwnd))
+    if name is not None:
+        return is_premiere_process_name(name)
+    return premiere_is_focused()
 
 
 def send_native_unicode_text(text: str) -> bool:
@@ -3453,7 +3497,10 @@ class AppSettingsServices:
         return listener.failed_custom_entry_indexes()
 
     def premiere_shortcut_conflicts(self) -> dict:
-        return load_premiere_shortcut_conflicts()
+        """Premiere's shortcuts by combination, named as Premiere names them (not cmd.* IDs)."""
+        names = premiere_names.command_names(CURRENT_LANGUAGE)
+        return {combination: tuple(dict.fromkeys(names.name(command) for command in commands))
+                for combination, commands in load_premiere_shortcut_conflicts().items()}
 
     def parse_shortcut(self, text: str):
         return parse_hotkey_shortcut(text)
@@ -4162,6 +4209,8 @@ class HotkeyListener:
         self._reload_lock = threading.Lock()
         self._registration_failures: list[str] = []
         self._failed_spec_ids: set[int] = set()
+        self._foreground_hook = None
+        self._foreground_proc = None
 
     def _build_specs(self) -> list[HotkeySpec]:
         specs = [
@@ -4239,6 +4288,54 @@ class HotkeyListener:
             print(f"[Hotkey] {spec.name} nao registrado: {error_text}")
         return False
 
+    @staticmethod
+    def _premiere_only(spec: HotkeySpec) -> bool:
+        """Custom shortcuts that act only in Premiere are held only while Premiere is in front,
+        so their keys stay usable everywhere else (a bare "S" would otherwise be taken system-wide)."""
+        return spec.callback_name == "custom_action" and spec.requires_premiere_focus
+
+    def _probe_native_hotkey(self, user32, spec: HotkeySpec) -> bool:
+        """Register and release at once: learns whether Windows would take the combination."""
+        if self._register_native_hotkey(user32, spec):
+            user32.UnregisterHotKey(None, spec.id)
+            self._registered_hotkey_ids.discard(spec.id)
+            return True
+        return False
+
+    def _arm_premiere_shortcuts(self, user32, armed: bool) -> None:
+        for spec in self._specs:
+            if not self._premiere_only(spec) or spec.id in self._failed_spec_ids:
+                continue
+            if armed and spec.id not in self._registered_hotkey_ids:
+                if user32.RegisterHotKey(None, spec.id, spec.modifiers, spec.vk):
+                    self._registered_hotkey_ids.add(spec.id)
+            elif not armed and spec.id in self._registered_hotkey_ids:
+                user32.UnregisterHotKey(None, spec.id)
+                self._registered_hotkey_ids.discard(spec.id)
+
+    def _watch_foreground(self, user32) -> None:
+        """Arm or release the Premiere-only shortcuts whenever another window comes to the front.
+        The hook's callbacks arrive through this thread's own message loop."""
+        if not any(self._premiere_only(spec) for spec in self._specs):
+            return
+        WinEventProc = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND,
+                                          wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+        user32.SetWinEventHook.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE, WinEventProc,
+                                           wintypes.DWORD, wintypes.DWORD, wintypes.DWORD]
+        user32.SetWinEventHook.restype = wintypes.HANDLE
+        user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+
+        def on_foreground(_hook, _event, hwnd, _object, _child, _thread, _time):
+            try:
+                self._arm_premiere_shortcuts(user32, window_is_premiere(hwnd))
+            except Exception as exc:
+                app_log.log_exception("Arming Premiere shortcuts failed", exc)
+
+        self._foreground_proc = WinEventProc(on_foreground)  # must outlive the hook
+        self._foreground_hook = user32.SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
+                                                       self._foreground_proc, 0, 0, WINEVENT_OUTOFCONTEXT)
+        self._arm_premiere_shortcuts(user32, window_is_premiere(foreground_window_handle_native()))
+
     def _run_native_hotkey_loop(self):
         user32 = None
         try:
@@ -4260,7 +4357,11 @@ class HotkeyListener:
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
 
             for spec in self._specs:
-                self._register_native_hotkey(user32, spec)
+                if self._premiere_only(spec):
+                    self._probe_native_hotkey(user32, spec)
+                else:
+                    self._register_native_hotkey(user32, spec)
+            self._watch_foreground(user32)
 
             self._ready_event.set()
             if 1 in self._registered_hotkey_ids:
@@ -4282,6 +4383,12 @@ class HotkeyListener:
             self._ready_event.set()
         finally:
             if user32 is not None:
+                if self._foreground_hook:
+                    try:
+                        user32.UnhookWinEvent(self._foreground_hook)
+                    except Exception:
+                        pass
+                    self._foreground_hook = None
                 for hotkey_id in list(self._registered_hotkey_ids):
                     try:
                         user32.UnregisterHotKey(None, hotkey_id)

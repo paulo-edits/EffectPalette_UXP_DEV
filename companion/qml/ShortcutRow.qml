@@ -123,5 +123,16 @@ Rectangle {
                 onToggled: (on) => shortcuts.set_enabled(row.key, on)
             }
         }
+
+        Item {
+            width: 24; height: 24
+            anchors.verticalCenter: parent.verticalCenter
+            IconButton {
+                objectName: "removeButton"
+                visible: row.assigned
+                tip: i18n.t("shortcuts_remove") + i18n.retranslate
+                onClicked: shortcuts.clear_shortcut(row.key)
+            }
+        }
     }
 }

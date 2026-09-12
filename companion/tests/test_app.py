@@ -349,5 +349,75 @@ class HotkeyRegistrationFailureTests(unittest.TestCase):
         self.assertEqual(listener.failed_custom_entry_indexes(), (2,))
 
 
+class FakeHotkeyUser32:
+    def __init__(self, refused=()):
+        self.refused = set(refused)
+        self.held = set()
+
+    def RegisterHotKey(self, hwnd, hotkey_id, modifiers, vk):
+        if hotkey_id in self.refused or hotkey_id in self.held:
+            return 0
+        self.held.add(hotkey_id)
+        return 1
+
+    def UnregisterHotKey(self, hwnd, hotkey_id):
+        self.held.discard(hotkey_id)
+        return 1
+
+
+class PremiereOnlyShortcutTests(unittest.TestCase):
+    """A custom shortcut that acts only in Premiere must not take its keys from every other app."""
+
+    def setUp(self):
+        from unittest import mock
+        with mock.patch.object(app, "load_custom_hotkey_specs", return_value=[
+            app.HotkeySpec(100, "s", app.MOD_NOREPEAT, 0x53, True, "custom_action"),
+            app.HotkeySpec(101, "f13", app.MOD_NOREPEAT, 0x7C, True, "custom_action"),
+            app.HotkeySpec(102, "everywhere", app.MOD_NOREPEAT, 0x7D, False, "custom_action"),
+        ]):
+            self.listener = app.HotkeyListener(palette=None)
+        self.user32 = FakeHotkeyUser32(refused={101})
+
+    def _start(self):
+        for spec in self.listener._specs:
+            if self.listener._premiere_only(spec):
+                self.listener._probe_native_hotkey(self.user32, spec)
+            else:
+                self.listener._register_native_hotkey(self.user32, spec)
+
+    def test_premiere_only_shortcuts_are_probed_then_released(self):
+        self._start()
+        self.assertEqual(self.user32.held, {1, 3, 102})
+        self.assertEqual(self.listener.failed_custom_entry_indexes(), (1,))
+
+    def test_they_are_held_only_while_premiere_is_in_front(self):
+        self._start()
+        self.listener._arm_premiere_shortcuts(self.user32, True)
+        self.assertEqual(self.user32.held, {1, 3, 100, 102})  # 101 was refused: never armed
+        self.listener._arm_premiere_shortcuts(self.user32, False)
+        self.assertEqual(self.user32.held, {1, 3, 102})
+
+    def test_premiere_process_names(self):
+        self.assertTrue(app.is_premiere_process_name("Adobe Premiere Pro.exe"))
+        self.assertTrue(app.is_premiere_process_name("adobe premiere pro.exe"))
+        self.assertFalse(app.is_premiere_process_name("chrome.exe"))
+        self.assertFalse(app.is_premiere_process_name(None))
+
+
+class PremiereConflictNamesTests(unittest.TestCase):
+    def test_conflicts_carry_premieres_names(self):
+        from unittest import mock
+
+        class FakeNames:
+            def name(self, command):
+                return {"cmd.sequence.snap": "Snap in Timeline"}.get(command, command)
+
+        conflicts = {(1, 83): ("cmd.sequence.snap", "cmd.sequence.snap")}
+        with mock.patch.object(app, "load_premiere_shortcut_conflicts", return_value=conflicts), \
+             mock.patch.object(app.premiere_names, "command_names", return_value=FakeNames()):
+            self.assertEqual(app.AppSettingsServices(None).premiere_shortcut_conflicts(),
+                             {(1, 83): ("Snap in Timeline",)})
+
+
 if __name__ == "__main__":
     unittest.main()

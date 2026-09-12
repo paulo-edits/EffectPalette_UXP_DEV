@@ -250,3 +250,14 @@ class ShortcutsSectionTests(AppWindowShellTests):
         self._settle(0.05)
         self._click_in(self._row("Gaussian Blur"), "enableSwitch")
         self.assertFalse(self._row("Gaussian Blur").property("shortcutEnabled"))
+
+    def test_the_remove_button_clears_the_shortcut(self):
+        self._open()
+        self._search("sharpen")
+        key = self._row("Gaussian Blur").property("key")
+        self.assertFalse(self._find_in(self._row("Gaussian Blur"), "removeButton").isVisible())
+        self.shortcuts.assign(key, "F13")
+        self._settle(0.05)
+        self._click_in(self._row("Gaussian Blur"), "removeButton")
+        self.assertFalse(self._row("Gaussian Blur").property("assigned"))
+        self.assertTrue(self.shortcuts.save_pending)
