@@ -88,6 +88,28 @@ if (-not (Test-Path (Join-Path $PyInstallerDist "FX.palette.exe"))) {
     throw "PyInstaller output not found: $PyInstallerDist"
 }
 
+Write-Step "Smoke-testing the packaged app (QML, fonts, Qt plugins)"
+# The exe has no console and the release build writes no log, so it reports on itself:
+# --smoke-test loads the palette and every app-window section and writes what QML said.
+$SmokeReport = Join-Path $env:TEMP "FXPalette_smoke_test.json"
+if (Test-Path -LiteralPath $SmokeReport) { Remove-Item -LiteralPath $SmokeReport -Force }
+$smoke = Start-Process -FilePath (Join-Path $PyInstallerDist "FX.palette.exe") `
+    -ArgumentList @("--smoke-test", "`"$SmokeReport`"") -PassThru
+if (-not $smoke.WaitForExit(120000)) {
+    Stop-Process -Id $smoke.Id -Force -ErrorAction SilentlyContinue
+    throw "The packaged app's smoke test did not finish within 2 minutes."
+}
+if (-not (Test-Path -LiteralPath $SmokeReport)) {
+    throw "The packaged app wrote no smoke-test report (exit code $($smoke.ExitCode))."
+}
+$reportText = Get-Content -LiteralPath $SmokeReport -Raw
+$report = $reportText | ConvertFrom-Json
+if ($smoke.ExitCode -ne 0 -or $report.error -or @($report.qml_warnings).Count -gt 0 -or -not $report.frozen) {
+    Write-Host $reportText
+    throw "The packaged app failed its smoke test (exit code $($smoke.ExitCode))."
+}
+Write-Host "Packaged app $($report.version) loaded the palette and $(@($report.sections).Count) sections cleanly." -ForegroundColor Green
+
 if ($SkipInstaller) {
     Write-Step "Skipping Inno Setup installer"
     Write-Host "Staged app: $PyInstallerDist" -ForegroundColor Green

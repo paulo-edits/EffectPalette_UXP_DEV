@@ -3822,12 +3822,53 @@ def create_palette() -> "QtEffectPalette":
     return QtEffectPalette()
 
 
+def run_smoke_test(report_path: Path) -> int:
+    """Self-check for a packaged build: load the palette and every app-window section, write what
+    QML reported to `report_path` (JSON) and exit -- 0 when everything loaded without a warning.
+    The release exe has no console and writes no log, so this is how a build proves its QML, fonts
+    and Qt plugins were all bundled. No tray, hotkeys or single-instance lock; never raises (a
+    windowed exe would otherwise stop on a traceback dialog and hang the build)."""
+    report = {"version": APP_VERSION, "frozen": bool(getattr(sys, "frozen", False)), "sections": [],
+              "qml_warnings": [], "error": ""}
+    palette = None
+    try:
+        palette = create_palette()
+        window = palette.qml_host.load_app_window(palette._app_window_context())
+        if window is None:
+            report["error"] = "AppWindow.qml did not load"
+        else:
+            for section in ("general", "shortcuts", "aliases", "diagnostics"):
+                window.showSection(section)
+                palette.app.processEvents()
+                if window.property("section") == section:
+                    report["sections"].append(section)
+        report["qml_warnings"] = [str(warning) for warning in palette.qml_host.warnings]
+    except Exception as exc:
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        if palette is not None:
+            try:
+                palette.shutdown()
+            except Exception:
+                pass
+    try:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    except OSError:
+        return 2
+    return 0 if not report["error"] and not report["qml_warnings"] else 1
+
+
 # --- Entry point -----------------------------------------------------------------------
 
 def main():
     if not HAS_QT:
         print("[App] PySide6 nao encontrado - instale as dependencias: pip install -r companion/requirements.txt")
         sys.exit(2)
+    if "--smoke-test" in sys.argv:
+        index = sys.argv.index("--smoke-test")
+        report = sys.argv[index + 1] if index + 1 < len(sys.argv) else str(DATA_DIR / "smoke_test.json")
+        sys.exit(run_smoke_test(Path(report)))
     if not acquire_single_instance_lock():
         print("[App] FX.palette ja esta em execucao")
         return

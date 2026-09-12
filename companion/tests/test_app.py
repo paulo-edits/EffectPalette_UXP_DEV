@@ -490,5 +490,26 @@ class OldDialogsRemovedTests(unittest.TestCase):
         self.assertEqual(opened, ["general", "shortcuts"])
 
 
+class SmokeTestModeTests(unittest.TestCase):
+    """`app.py --smoke-test report.json` is how a packaged build proves its QML loads (the release
+    exe has no console and writes no log). Run here from source, in its own process."""
+
+    def test_the_self_check_loads_the_palette_and_every_section_cleanly(self):
+        import os
+        import subprocess
+        import sys
+        companion = Path(app.__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "smoke.json"
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+            result = subprocess.run([sys.executable, str(companion / "app.py"), "--smoke-test", str(report)],
+                                    cwd=companion, env=env, capture_output=True, text=True, timeout=120)
+            self.assertTrue(report.exists(), result.stdout[-1500:] + result.stderr[-1500:])
+            data = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual((result.returncode, data["error"], data["qml_warnings"]), (0, "", []))
+            self.assertEqual(data["sections"], ["general", "shortcuts", "aliases", "diagnostics"])
+            self.assertFalse(data["frozen"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,9 +32,15 @@ hiddenimports += [
     "PySide6.QtWidgets",
     "PySide6.QtNetwork",
     "PySide6.QtWebSockets",
+    # The UI is QML: these pull in PySide6's QML runtime and the QtQuick, QtQuick.Controls and
+    # QtQuick.Effects modules the palette and the app window import.
+    "PySide6.QtQml",
+    "PySide6.QtQuick",
+    "PySide6.QtQuickControls2",
 ]
 
 companion_assets = ROOT / "companion" / "assets"
+companion_qml = ROOT / "companion" / "qml"
 APP_ICON = companion_assets / "fx_palette.ico"
 
 # Written into the exe's Properties -> Details tab. Without this the file shows up as a
@@ -62,7 +68,8 @@ a = Analysis(
     [str(ENTRYPOINT)],
     pathex=[str(ROOT / "companion")],
     binaries=[],
-    datas=[(str(companion_assets), "assets")] if companion_assets.exists() else [],
+    # qml_host looks for qml/ beside its own module, which in the bundle is the _internal folder.
+    datas=[(str(companion_assets), "assets"), (str(companion_qml), "qml")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
