@@ -457,5 +457,38 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.run_checks(self.palette(failed={100}))["global_shortcuts"]["healthy"])
 
 
+class OldDialogsRemovedTests(unittest.TestCase):
+    """Settings, shortcuts, aliases and diagnostics live in the app window now."""
+
+    def test_the_widget_dialogs_are_gone(self):
+        for name in ("QtSettingsCenter", "QtHotkeyCatalogEditor", "QtAliasTargetPicker"):
+            self.assertFalse(hasattr(app, name), name)
+        for name in ("show_settings_center", "show_hotkey_editor"):
+            self.assertFalse(hasattr(app.QtEffectPalette, name), name)
+        for key in ("tray_app_window_preview", "tray_hotkeys_restart"):
+            self.assertNotIn(key, app.STRINGS)
+
+    def test_the_tray_opens_the_app_window(self):
+        opened = []
+
+        class FakeRoot:
+            def winfo_exists(self):
+                return True
+
+            def after(self, _delay, callback):
+                callback()
+
+        class FakePalette:
+            root = FakeRoot()
+
+            def show_app_window(self, section="general"):
+                opened.append(section)
+
+        tray = app.SystemTrayController(FakePalette())
+        tray._show_settings()
+        tray._edit_hotkeys()
+        self.assertEqual(opened, ["general", "shortcuts"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -71,11 +71,18 @@ companion correlates responses by it alone.
 
 ### Companion
 
-- **`companion/app.py`** (~5300 lines) is the whole app: settings/i18n helpers, `EffectsLoader`
-  (catalog loading + tiered search index), Win32 helpers (hotkeys, `.kys` shortcut synthesis,
-  native dialog driving), then the Qt classes (`QtEffectPalette`, `QtSettingsCenter`,
-  `QtHotkeyCatalogEditor`, `QtDebugWindow`), `SystemTrayController`, `HotkeyListener`, `main()`.
-  `QtRootAdapter` is the small `after`/`after_cancel`/`post` scheduler the non-Qt helpers use.
+- **`companion/app.py`** is the app: settings/i18n helpers, `EffectsLoader` (catalog loading +
+  tiered search index), Win32 helpers (hotkeys, `.kys` shortcut synthesis, native dialog driving),
+  `QtEffectPalette` (hosts the QML palette and the QML app window), `AppSettingsServices`,
+  `SystemTrayController`, `HotkeyListener`, `main()`. `QtRootAdapter` is the small
+  `after`/`after_cancel`/`post` scheduler the non-Qt helpers use.
+- **The UI is QML** (`companion/qml/`, one engine in `qml_host.py`): the search palette and the app
+  window (General · Shortcuts · Aliases · Diagnostics, with our own title bar on a real Windows
+  window via `window_chrome.py`; the tray's Settings and Edit custom shortcuts open it). Each
+  section's rules live in a pure-Python view-model in `settings_view_models.py`, tested headlessly
+  against fakes. `shortcut_keys.py` turns key presses into shortcuts; custom shortcuts that act only
+  in Premiere are registered only while a Premiere window is in front. `premiere_names.py` names
+  Premiere's shortcut command IDs as Premiere does (menu scripts + localized dictionaries).
 - `EffectsLoader` reads **only** the `uxp_*.json` catalogs. With none present it shows the small
   built-in `FALLBACK_EFFECTS` list (`source == "fallback"`, connection dot "offline").
 - `create_execution_adapter()` returns `PremiereUxpExecutionAdapter`, or a stub that fails every
