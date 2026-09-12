@@ -415,6 +415,48 @@ STRINGS: dict[str, dict[str, str]] = {
     "aliases_kind_presets": {"en": "Presets", "pt": "Presets"},
     "aliases_kind_favorites": {"en": "Favorites", "pt": "Favoritos"},
     "aliases_kind_generic_items": {"en": "Generic items", "pt": "Itens genéricos"},
+    "diag_ready": {"en": "Ready", "pt": "Pronto"},
+    "diag_premiere": {"en": "Premiere Pro", "pt": "Premiere Pro"},
+    "diag_premiere_running": {"en": "Running", "pt": "Em execução"},
+    "diag_premiere_not_running": {"en": "Not running", "pt": "Não está em execução"},
+    "diag_premiere_fix": {"en": "Start Premiere Pro, then refresh.", "pt": "Abra o Premiere Pro e atualize."},
+    "diag_catalog": {"en": "Catalog", "pt": "Catálogo"},
+    "diag_catalog_details": {"en": "{count} items · {source}", "pt": "{count} itens · {source}"},
+    "diag_catalog_issues": {"en": " · {count} issue(s)", "pt": " · {count} problema(s)"},
+    "diag_catalog_fix": {"en": "Reload the catalog and check the data folder.", "pt": "Recarregue o catálogo e verifique a pasta de dados."},
+    "diag_uxp_transport": {"en": "UXP plugin", "pt": "Plugin UXP"},
+    "diag_uxp_connected": {"en": "Connected on port {port}", "pt": "Conectado na porta {port}"},
+    "diag_uxp_listening": {"en": "Waiting for the plugin", "pt": "Aguardando o plugin"},
+    "diag_uxp_not_started": {"en": "Transport not started", "pt": "Transporte não iniciado"},
+    "diag_uxp_transport_fix": {"en": "Load the FX.palette plugin in Premiere (UDT: Load & Watch).", "pt": "Carregue o plugin FX.palette no Premiere (UDT: Load & Watch)."},
+    "diag_shortcut_profile": {"en": "Premiere shortcut profile", "pt": "Perfil de atalhos do Premiere"},
+    "diag_shortcut_profile_fix": {"en": "Open Premiere and save a keyboard shortcut profile.", "pt": "Abra o Premiere e salve um perfil de atalhos."},
+    "diag_global_shortcuts": {"en": "Shortcuts", "pt": "Atalhos"},
+    "diag_shortcuts_details": {"en": "{count} custom · {refused} refused by Windows", "pt": "{count} personalizados · {refused} recusados pelo Windows"},
+    "diag_global_shortcuts_fix": {"en": "Review the shortcuts marked in red.", "pt": "Revise os atalhos marcados em vermelho."},
+    "diag_executor": {"en": "Premiere executor", "pt": "Executor do Premiere"},
+    "diag_executor_fix": {"en": "The UXP plugin must be loaded in Premiere for actions to run.", "pt": "O plugin UXP precisa estar carregado no Premiere para executar ações."},
+    "diag_preset_catalog": {"en": "Preset catalog", "pt": "Catálogo de presets"},
+    "diag_preset_imported": {"en": "Imported", "pt": "Importado"},
+    "diag_preset_not_imported": {"en": "Not imported", "pt": "Não importado"},
+    "diag_preset_catalog_fix": {"en": "Pick a .prfpset file to enable preset apply.", "pt": "Escolha um arquivo .prfpset para aplicar presets."},
+    "diag_action_refresh_catalog": {"en": "Reload catalog", "pt": "Recarregar catálogo"},
+    "diag_action_edit_shortcuts": {"en": "Edit shortcuts", "pt": "Editar atalhos"},
+    "diag_action_open_shortcut_folder": {"en": "Open folder", "pt": "Abrir pasta"},
+    "diag_action_open_data_folder": {"en": "Open data folder", "pt": "Abrir pasta de dados"},
+    "diag_action_import_preset_catalog": {"en": "Import .prfpset…", "pt": "Importar .prfpset…"},
+    "diag_refresh": {"en": "Refresh", "pt": "Atualizar"},
+    "diag_reload_catalogs": {"en": "Reload catalogs from Premiere", "pt": "Recarregar catálogos do Premiere"},
+    "diag_reload_requested": {"en": "Asked the plugin to send its catalogs again.", "pt": "Pedi ao plugin que envie os catálogos de novo."},
+    "diag_reload_offline": {"en": "The plugin isn't connected; reloaded the local files.", "pt": "O plugin não está conectado; recarreguei os arquivos locais."},
+    "diag_import_done": {"en": "Preset catalog imported.", "pt": "Catálogo de presets importado."},
+    "diag_import_failed": {"en": "No .prfpset file was imported.", "pt": "Nenhum arquivo .prfpset foi importado."},
+    "diag_waiting_file": {"en": "Waiting for the file in Premiere…", "pt": "Aguardando o arquivo no Premiere…"},
+    "diag_version": {"en": "FX.palette {version}", "pt": "FX.palette {version}"},
+    "diag_log": {"en": "Error log (DEV build)", "pt": "Log de erros (build DEV)"},
+    "diag_open_log": {"en": "Open log", "pt": "Abrir log"},
+    "diag_summary_ok": {"en": "Everything looks good.", "pt": "Tudo certo."},
+    "diag_summary_attention": {"en": "{count} item(s) need attention.", "pt": "{count} item(s) precisam de atenção."},
     # Result-row type badges
     "type_effect": {"en": "Effect", "pt": "Efeito"},
     "type_preset": {"en": "Preset", "pt": "Preset"},
@@ -533,6 +575,7 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
+APP_VERSION = "0.54.0"  # kept equal to manifest.json by test_app.AppVersionTests
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -2145,85 +2188,47 @@ def create_execution_adapter():
 
 
 def collect_diagnostics(palette) -> list[dict]:
-    """Return UI-independent, actionable health checks for the settings center."""
+    """The Diagnostics section's health checks: translated rows, each with its recommended action."""
     snapshot = palette.loader.snapshot
     premiere_running = premiere_is_running()
     catalog_healthy = snapshot.source != "fallback" and snapshot.count > 0 and not snapshot.load_issues
     _nest_shortcut, kys_file = find_premiere_command_shortcut("cmd.clip.nestify")
     listener = getattr(palette, "hotkey_listener", None)
-    registered = len(getattr(listener, "_registered_hotkey_ids", ())) if listener is not None else 0
-    configured = len(getattr(listener, "_specs", ())) if listener is not None else 0
+    specs = getattr(listener, "_specs", ())
+    refused = len(getattr(listener, "_failed_spec_ids", ()))
+    custom = sum(1 for spec in specs if spec.callback_name == "custom_action")
+    shortcuts_healthy = listener is not None and 1 in getattr(listener, "_registered_hotkey_ids", ()) and not refused
     adapter = palette.execution_adapter.diagnostics()
     executor_healthy = adapter.get("backend") == "uxp"
+    presets_known_missing = adapter.get("backend") == "uxp" and adapter.get("preset_catalog_available") is False
 
-    catalog_details = f"{snapshot.count} items · {snapshot.source}"
+    catalog_details = tr("diag_catalog_details", count=snapshot.count, source=snapshot.source)
     if snapshot.load_issues:
-        catalog_details += f" · {len(snapshot.load_issues)} issue(s)"
-    hotkey_details = f"{registered}/{configured} registered" if configured else f"{registered} registered"
+        catalog_details += tr("diag_catalog_issues", count=len(snapshot.load_issues))
+    if adapter.get("authenticated"):
+        transport_details = tr("diag_uxp_connected", port=adapter.get("port"))
+    elif adapter.get("listening"):
+        transport_details = tr("diag_uxp_listening")
+    else:
+        transport_details = str(adapter.get("reason") or tr("diag_uxp_not_started"))
+
+    def row(key, healthy, details, action=""):
+        return {"key": key, "name": tr(f"diag_{key}"), "healthy": bool(healthy), "details": details,
+                "recommendation": tr("diag_ready") if healthy else tr(f"diag_{key}_fix"), "action": action}
+
     return [
-        {
-            "key": "premiere",
-            "name": "Premiere Pro",
-            "healthy": premiere_running,
-            "details": "Process detected" if premiere_running else "Process not detected",
-            "recommendation": "Ready" if premiere_running else "Start Premiere Pro, then refresh",
-            "action": "start_premiere" if not premiere_running else "",
-        },
-        {
-            "key": "catalog",
-            "name": "Catalog",
-            "healthy": catalog_healthy,
-            "details": catalog_details,
-            "recommendation": "Ready" if catalog_healthy else "Refresh the catalog and inspect load issues",
-            "action": "refresh_catalog" if not catalog_healthy else "open_data_folder",
-        },
-        {
-            "key": "uxp_transport",
-            "name": "UXP plugin",
-            "healthy": bool(adapter.get("authenticated")),
-            "details": (
-                f"connected on port {adapter.get('port')}" if adapter.get("authenticated")
-                else "listening, waiting for the plugin" if adapter.get("listening")
-                else str(adapter.get("reason") or "transport not started")
-            ),
-            "recommendation": "Ready" if adapter.get("authenticated") else "Load the FX.palette UXP plugin in Premiere (UDT: Load & Watch)",
-            "action": "",
-        },
-        {
-            "key": "shortcut_profile",
-            "name": "Shortcut profile",
-            "healthy": kys_file is not None,
-            "details": str(kys_file or "—"),
-            "recommendation": "Ready" if kys_file else "Open Premiere and save a keyboard shortcut profile",
-            "action": "open_shortcut_folder",
-        },
-        {
-            "key": "global_shortcuts",
-            "name": "Global shortcuts",
-            "healthy": registered > 0 and (configured == 0 or registered == configured),
-            "details": hotkey_details,
-            "recommendation": "Ready" if registered > 0 and (configured == 0 or registered == configured) else "Review assignments and reload shortcuts",
-            "action": "edit_shortcuts",
-        },
-        {
-            "key": "executor",
-            "name": "Premiere executor",
-            "healthy": executor_healthy,
-            "details": str(adapter.get("backend", "unknown")).upper(),
-            "recommendation": "Ready" if executor_healthy else "The UXP plugin must be loaded in Premiere for actions to run",
-            "action": "open_data_folder",
-        },
-        {
-            "key": "preset_catalog",
-            "name": "Preset catalog",
-            # Only the UXP backend needs an explicit import - CEP scans .prfpset from disk itself.
-            # None means "not yet known" (still waiting on the plugin's own restore-from-token
-            # round trip), treated as healthy rather than flashing a false alarm on every startup.
-            "healthy": adapter.get("backend") != "uxp" or adapter.get("preset_catalog_available") is not False,
-            "details": "Imported" if adapter.get("preset_catalog_available") else "Not imported",
-            "recommendation": "Ready" if adapter.get("preset_catalog_available") is not False else "Pick a .prfpset file to enable preset apply",
-            "action": "import_preset_catalog" if (adapter.get("backend") == "uxp" and adapter.get("preset_catalog_available") is False) else "",
-        },
+        row("premiere", premiere_running, tr("diag_premiere_running" if premiere_running else "diag_premiere_not_running")),
+        row("catalog", catalog_healthy, catalog_details, "refresh_catalog" if not catalog_healthy else "open_data_folder"),
+        row("uxp_transport", adapter.get("authenticated"), transport_details),
+        row("shortcut_profile", kys_file is not None, str(kys_file or "—"), "open_shortcut_folder"),
+        row("global_shortcuts", shortcuts_healthy, tr("diag_shortcuts_details", count=custom, refused=refused),
+            "edit_shortcuts"),
+        row("executor", executor_healthy, str(adapter.get("backend", "unknown")).upper(), "open_data_folder"),
+        # None means "not yet known" (the plugin's restore-from-token round trip is still
+        # pending): healthy, rather than a false alarm on every start-up.
+        row("preset_catalog", not presets_known_missing,
+            tr("diag_preset_imported" if adapter.get("preset_catalog_available") else "diag_preset_not_imported"),
+            "import_preset_catalog" if presets_known_missing else ""),
     ]
 
 

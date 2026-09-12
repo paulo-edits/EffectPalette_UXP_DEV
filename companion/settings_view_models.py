@@ -39,6 +39,13 @@ class SettingsServices(Protocol):
     def save_alias_entries(self, entries: list[dict]) -> None: ...
     def alias_target_exists(self, target: str, entries: list[dict]) -> bool: ...  # the search finds it
     def alias_targets(self) -> list[dict]: ...             # [{"name", "category", "query", "kind"}]
+    # Diagnostics
+    def diagnostics(self) -> list[dict]: ...     # rows: key, name, healthy, details, recommendation, action
+    def run_diagnostic_action(self, action: str) -> str: ...  # a note for the row, or ""
+    def reload_catalogs(self) -> bool: ...       # False when the plugin isn't connected
+    def app_version(self) -> str: ...
+    def log_path(self) -> str: ...               # "" in the release build (no log)
+    def open_log(self) -> None: ...
 
 
 class GeneralSettingsViewModel(QtCore.QObject):
@@ -800,3 +807,93 @@ class AliasesViewModel(QtCore.QObject):
             if all(token in haystack for token in tokens):
                 rows.append({"name": target["name"], "category": target["category"], "query": target["query"]})
         self._targets_model.set_rows(rows)
+
+
+# --- Diagnostics ------------------------------------------------------------------------
+
+class DiagnosticsViewModel(QtCore.QObject):
+    """The Diagnostics section: each health check as a row with its recommended action."""
+
+    changed = QtCore.Signal()
+    statusChanged = QtCore.Signal()
+    sectionRequested = QtCore.Signal(str)
+
+    def __init__(self, services: SettingsServices, parent=None):
+        super().__init__(parent)
+        self._services = services
+        self._model = DictListModel(("key", "name", "healthy", "details", "recommendation", "action",
+                                     "actionLabel", "note"), "key", self)
+        self._notes: dict[str, str] = {}
+        self._status = ""
+        self._attention = 0
+        self._log_path = ""
+        self.refresh()
+
+    @QtCore.Property(QtCore.QObject, constant=True)
+    def model(self):
+        return self._model
+
+    @QtCore.Property(str, notify=changed)
+    def summary(self) -> str:
+        if not self._attention:
+            return self._services.translate("diag_summary_ok")
+        return self._services.translate("diag_summary_attention", count=self._attention)
+
+    @QtCore.Property(str, notify=statusChanged)
+    def status(self) -> str:
+        return self._status
+
+    @QtCore.Property(str, notify=changed)
+    def version(self) -> str:
+        return self._services.translate("diag_version", version=self._services.app_version())
+
+    @QtCore.Property(str, notify=changed)
+    def logPath(self) -> str:
+        return self._log_path
+
+    @QtCore.Property(bool, notify=changed)
+    def devBuild(self) -> bool:
+        return bool(self._log_path)
+
+    @QtCore.Slot()
+    def refresh(self) -> None:
+        translate = self._services.translate
+        rows = []
+        for check in self._services.diagnostics():
+            action = check.get("action", "")
+            rows.append({
+                "key": check["key"], "name": check["name"], "healthy": bool(check["healthy"]),
+                "details": check.get("details", ""), "recommendation": check.get("recommendation", ""),
+                "action": action, "actionLabel": translate(f"diag_action_{action}") if action else "",
+                "note": self._notes.get(check["key"], ""),
+            })
+        self._attention = sum(1 for row in rows if not row["healthy"])
+        self._log_path = self._services.log_path()
+        self._model.set_rows(rows)
+        self.changed.emit()
+
+    @QtCore.Slot(str)
+    def run_action(self, key: str) -> None:
+        row = next((row for row in self._model.rows() if row["key"] == key), None)
+        if row is None or not row["action"]:
+            return
+        if row["action"] == "edit_shortcuts":
+            self.sectionRequested.emit("shortcuts")
+            return
+        if row["action"] == "import_preset_catalog":
+            # Premiere's file picker blocks until the user picks; say so on the row first.
+            self._notes[key] = self._services.translate("diag_waiting_file")
+            self.refresh()
+        self._notes[key] = self._services.run_diagnostic_action(row["action"])
+        self.refresh()
+
+    @QtCore.Slot()
+    def reload_catalogs(self) -> None:
+        connected = self._services.reload_catalogs()
+        self._status = self._services.translate("diag_reload_requested" if connected else "diag_reload_offline")
+        self.statusChanged.emit()
+        self.refresh()
+
+    @QtCore.Slot()
+    def open_log(self) -> None:
+        self._services.open_log()

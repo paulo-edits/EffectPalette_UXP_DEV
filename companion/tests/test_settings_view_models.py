@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from settings_view_models import ASSIGNED_ONLY, AliasesViewModel, GeneralSettingsViewModel, ShortcutsViewModel
+from settings_view_models import (ASSIGNED_ONLY, AliasesViewModel, DiagnosticsViewModel, GeneralSettingsViewModel,
+                                  ShortcutsViewModel)
 
 
 class FakeSettingsServices:
@@ -29,6 +30,14 @@ class FakeSettingsServices:
         self.hotkeys = []
         self.premiere = {}
         self.refused_positions = ()
+        self.checks = [
+            {"key": "premiere", "name": "diag_premiere", "healthy": True, "details": "", "recommendation": "diag_ready", "action": ""},
+            {"key": "catalog", "name": "diag_catalog", "healthy": False, "details": "", "recommendation": "diag_catalog_fix", "action": "refresh_catalog"},
+            {"key": "global_shortcuts", "name": "diag_global_shortcuts", "healthy": True, "details": "", "recommendation": "diag_ready", "action": "edit_shortcuts"},
+            {"key": "preset_catalog", "name": "diag_preset_catalog", "healthy": False, "details": "", "recommendation": "diag_preset_catalog_fix", "action": "import_preset_catalog"},
+        ]
+        self.plugin_connected = True
+        self.log = ""
 
     def current_language(self):
         return self.language
@@ -111,6 +120,26 @@ class FakeSettingsServices:
                  "preset": "presets"}
         return [{"name": item["name"], "category": item.get("category", ""), "query": item["name"],
                  "kind": kinds[item["type"]]} for item in self.items if item["type"] in kinds]
+
+    def diagnostics(self):
+        return [dict(check) for check in self.checks]
+
+    def run_diagnostic_action(self, action):
+        self.calls.append(("run_diagnostic_action", action))
+        return "diag_import_done" if action == "import_preset_catalog" else ""
+
+    def reload_catalogs(self):
+        self.calls.append(("reload_catalogs",))
+        return self.plugin_connected
+
+    def app_version(self):
+        return "0.54.0"
+
+    def log_path(self):
+        return self.log
+
+    def open_log(self):
+        self.calls.append(("open_log",))
 
 
 class GeneralSettingsViewModelTests(unittest.TestCase):
@@ -478,6 +507,58 @@ class AliasesViewModelTests(unittest.TestCase):
         self.vm.flush()
         self.vm.refresh_targets()
         self.assertEqual(self.row(row_id)["message"], "aliases_required")
+
+
+class DiagnosticsViewModelTests(unittest.TestCase):
+    def setUp(self):
+        self.services = FakeSettingsServices()
+        self.vm = DiagnosticsViewModel(self.services)
+
+    def row(self, key):
+        return next(row for row in self.vm.model.rows() if row["key"] == key)
+
+    def test_rows_summary_and_action_labels(self):
+        self.assertEqual(self.vm.summary, "diag_summary_attention|count=2")
+        self.assertEqual(self.row("catalog")["actionLabel"], "diag_action_refresh_catalog")
+        self.assertEqual(self.row("premiere")["actionLabel"], "")
+        self.assertEqual(self.vm.version, "diag_version|version=0.54.0")
+
+    def test_all_healthy_says_so(self):
+        for check in self.services.checks:
+            check["healthy"] = True
+        self.vm.refresh()
+        self.assertEqual(self.vm.summary, "diag_summary_ok")
+
+    def test_an_action_runs_through_the_services(self):
+        self.vm.run_action("catalog")
+        self.assertEqual(self.services.calls, [("run_diagnostic_action", "refresh_catalog")])
+
+    def test_edit_shortcuts_asks_for_the_shortcuts_section(self):
+        asked = []
+        self.vm.sectionRequested.connect(asked.append)
+        self.vm.run_action("global_shortcuts")
+        self.assertEqual(asked, ["shortcuts"])
+        self.assertEqual(self.services.calls, [])
+
+    def test_an_actions_result_shows_on_its_row(self):
+        self.vm.run_action("preset_catalog")
+        self.assertEqual(self.row("preset_catalog")["note"], "diag_import_done")
+
+    def test_reload_catalogs_says_what_happened(self):
+        self.vm.reload_catalogs()
+        self.assertEqual(self.vm.status, "diag_reload_requested")
+        self.services.plugin_connected = False
+        self.vm.reload_catalogs()
+        self.assertEqual(self.vm.status, "diag_reload_offline")
+
+    def test_the_log_is_offered_only_in_the_dev_build(self):
+        self.assertFalse(self.vm.devBuild)
+        self.services.log = r"C:\x\fxpalette.log"
+        self.vm.refresh()
+        self.assertTrue(self.vm.devBuild)
+        self.assertEqual(self.vm.logPath, r"C:\x\fxpalette.log")
+        self.vm.open_log()
+        self.assertEqual(self.services.calls[-1], ("open_log",))
 
 
 if __name__ == "__main__":

@@ -419,5 +419,43 @@ class PremiereConflictNamesTests(unittest.TestCase):
                              {(1, 83): ("Snap in Timeline",)})
 
 
+class AppVersionTests(unittest.TestCase):
+    def test_matches_the_plugin_manifest(self):
+        manifest = json.loads((Path(app.__file__).resolve().parent.parent / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(app.APP_VERSION, manifest["version"])
+
+
+class DiagnosticsTests(unittest.TestCase):
+    def palette(self, failed=()):
+        from types import SimpleNamespace
+        listener = SimpleNamespace(
+            _specs=[app.HotkeySpec(1, "toggle_palette", 0, 0x20, True, "toggle_palette"),
+                    app.HotkeySpec(100, "x", 0, 0x7C, True, "custom_action")],
+            _registered_hotkey_ids={1}, _failed_spec_ids=set(failed))
+        adapter = SimpleNamespace(diagnostics=lambda: {"backend": "uxp", "authenticated": True, "port": 58756,
+                                                       "listening": True, "preset_catalog_available": False})
+        snapshot = SimpleNamespace(source="uxp", count=930, load_issues=())
+        return SimpleNamespace(loader=SimpleNamespace(snapshot=snapshot), hotkey_listener=listener,
+                               execution_adapter=adapter)
+
+    def run_checks(self, palette):
+        from unittest import mock
+        with mock.patch.object(app, "premiere_is_running", return_value=False), \
+             mock.patch.object(app, "find_premiere_command_shortcut", return_value=(None, None)):
+            return {row["key"]: row for row in app.collect_diagnostics(palette)}
+
+    def test_rows_are_translated_and_the_premiere_row_is_only_a_hint(self):
+        rows = self.run_checks(self.palette())
+        self.assertEqual(rows["premiere"]["name"], app.tr("diag_premiere"))
+        self.assertFalse(rows["premiere"]["healthy"])
+        self.assertEqual(rows["premiere"]["recommendation"], app.tr("diag_premiere_fix"))
+        self.assertEqual(rows["premiere"]["action"], "")
+        self.assertEqual(rows["preset_catalog"]["action"], "import_preset_catalog")
+
+    def test_shortcuts_are_healthy_unless_windows_refused_one(self):
+        self.assertTrue(self.run_checks(self.palette())["global_shortcuts"]["healthy"])
+        self.assertFalse(self.run_checks(self.palette(failed={100}))["global_shortcuts"]["healthy"])
+
+
 if __name__ == "__main__":
     unittest.main()
