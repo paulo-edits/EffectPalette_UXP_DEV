@@ -30,7 +30,7 @@ from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
 import premiere_names
 import shortcut_keys
-from settings_view_models import GeneralSettingsViewModel, ShortcutsViewModel
+from settings_view_models import AliasesViewModel, GeneralSettingsViewModel, ShortcutsViewModel
 from shortcut_keys import install_shortcut_capture
 from window_chrome import ChromeMetrics, WindowChrome
 
@@ -392,6 +392,29 @@ STRINGS: dict[str, dict[str, str]] = {
     "shortcuts_premiere_conflict": {"en": "Also a Premiere shortcut: {commands}", "pt": "Também é atalho do Premiere: {commands}"},
     "shortcuts_register_failed": {"en": "Windows didn't accept this shortcut. Another app may be using it.",
                                   "pt": "O Windows não aceitou este atalho. Outro app pode estar usando."},
+    "aliases_add": {"en": "Add alias", "pt": "Adicionar alias"},
+    "aliases_hint": {"en": "Type the alias, then pick what it stands for.",
+                     "pt": "Digite o alias e escolha o que ele representa."},
+    "aliases_alias_placeholder": {"en": "alias", "pt": "alias"},
+    "aliases_choose_target": {"en": "Choose a target…", "pt": "Escolha um alvo…"},
+    "aliases_remove": {"en": "Remove alias", "pt": "Remover alias"},
+    "aliases_empty": {"en": "No aliases yet.", "pt": "Nenhum alias ainda."},
+    "aliases_summary": {"en": "{count} aliases", "pt": "{count} aliases"},
+    "aliases_required": {"en": "Both the alias and its target are needed.", "pt": "O alias e o alvo são obrigatórios."},
+    "aliases_duplicate": {"en": "“{alias}” is already an alias.", "pt": "“{alias}” já é um alias."},
+    "aliases_cycle": {"en": "These aliases point at each other.", "pt": "Estes aliases apontam um para o outro."},
+    "aliases_target_missing": {"en": "The search finds nothing for “{target}”.", "pt": "A busca não encontra nada para “{target}”."},
+    "aliases_target_search": {"en": "Search effects, presets and actions…", "pt": "Pesquisar efeitos, presets e ações…"},
+    "aliases_close_picker": {"en": "Close", "pt": "Fechar"},
+    "aliases_kind_all": {"en": "All", "pt": "Todos"},
+    "aliases_kind_actions": {"en": "FX.palette actions", "pt": "Ações do FX.palette"},
+    "aliases_kind_labels": {"en": "Labels", "pt": "Labels"},
+    "aliases_kind_video_effects": {"en": "Video effects", "pt": "Efeitos de vídeo"},
+    "aliases_kind_audio_effects": {"en": "Audio effects", "pt": "Efeitos de áudio"},
+    "aliases_kind_transitions": {"en": "Transitions", "pt": "Transições"},
+    "aliases_kind_presets": {"en": "Presets", "pt": "Presets"},
+    "aliases_kind_favorites": {"en": "Favorites", "pt": "Favoritos"},
+    "aliases_kind_generic_items": {"en": "Generic items", "pt": "Itens genéricos"},
     # Result-row type badges
     "type_effect": {"en": "Effect", "pt": "Efeito"},
     "type_preset": {"en": "Preset", "pt": "Preset"},
@@ -3508,6 +3531,15 @@ class AppSettingsServices:
     def normalize(self, text: str) -> str:
         return normalize_search_text(text)
 
+    def save_alias_entries(self, entries: list[dict]) -> None:
+        save_alias_entries(entries)
+
+    def alias_target_exists(self, target: str, entries: list[dict]) -> bool:
+        return bool(resolve_action_query_items(self.palette.loader, target, limit=1, alias_entries=entries))
+
+    def alias_targets(self) -> list[dict]:
+        return build_alias_target_catalog(self.palette.loader)
+
     def translate(self, key: str, **kwargs) -> str:
         return tr(key, **kwargs)
 
@@ -3548,6 +3580,7 @@ class QtEffectPalette:
         self.general_settings = GeneralSettingsViewModel(self._settings_services)
         # Built on the window's first open: it reads every catalog and Premiere's keyboard profile.
         self.shortcuts_settings = None
+        self.aliases_settings = None
         self._start_file_watcher()
 
     def _build(self):
@@ -3850,6 +3883,8 @@ class QtEffectPalette:
             general.refresh()
         if getattr(self, "shortcuts_settings", None) is not None:
             self.shortcuts_settings.refresh()
+        if getattr(self, "aliases_settings", None) is not None:
+            self.aliases_settings.refresh_targets()
 
     def _manual_refresh(self):
         if self.apply_controller.state in {"busy", "success"}:
@@ -3970,7 +4005,11 @@ class QtEffectPalette:
     def _app_window_context(self) -> dict:
         """Section view-models the app window binds to; set before AppWindow.qml loads."""
         self.shortcuts_settings = ShortcutsViewModel(self._settings_services)
-        return {"general": self.general_settings, "shortcuts": self.shortcuts_settings}
+        self.aliases_settings = AliasesViewModel(self._settings_services)
+        # Aliases are commands in the shortcut catalog too.
+        self.aliases_settings.saved.connect(self.shortcuts_settings.refresh)
+        return {"general": self.general_settings, "shortcuts": self.shortcuts_settings,
+                "aliases": self.aliases_settings}
 
     def show_app_window(self, section: str = "general"):
         self.general_settings.refresh()  # start-up or language may have changed elsewhere
@@ -3979,6 +4018,7 @@ class QtEffectPalette:
             self._shortcut_capture = install_shortcut_capture(self.app_window, self.shortcuts_settings)
         else:
             self.shortcuts_settings.refresh()  # catalogs, aliases or Premiere's profile may have changed
+            self.aliases_settings.refresh_targets()
         window = self.app_window
         window.showSection(section)
         first_show = self._app_window_chrome is None
@@ -4024,6 +4064,8 @@ class QtEffectPalette:
     def shutdown(self):
         if getattr(self, "shortcuts_settings", None) is not None:
             self.shortcuts_settings.flush(register=False)  # a change made just before quitting
+        if getattr(self, "aliases_settings", None) is not None:
+            self.aliases_settings.flush()
         if self.window_controller is not None:
             self.window_controller.cancel_focus_attempts()
         for job_name in (

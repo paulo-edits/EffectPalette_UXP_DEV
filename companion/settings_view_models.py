@@ -546,8 +546,9 @@ class AliasesViewModel(QtCore.QObject):
     """The Aliases section: short names for search queries, edited in place and saved as you go.
 
     Every change is checked a moment later, so a burst of typing costs one pass: alias and target
-    both filled, no duplicate alias, no cycle, a target the search finds. Rows that pass are
-    written; a row with a problem stays here, marked, and is not saved until it is fixed.
+    both filled, no duplicate alias, no cycle. Rows that pass are written; a row with a problem
+    stays here, marked red, and is not saved until it is fixed. A target the search can't find
+    right now is marked amber but kept -- the catalog may just be incomplete.
     """
 
     SAVE_DELAY_MS = 400
@@ -677,8 +678,8 @@ class AliasesViewModel(QtCore.QObject):
             return
         self._save_timer.stop()
         self._save_pending = False
-        problems = self._validate()
-        self._apply(problems)
+        problems, warnings = self._validate()
+        self._apply(problems, warnings)
         valid = self._entries([row for row in self._rows if row["rowId"] not in problems
                                and row["alias"].strip() and row["target"].strip()])
         if valid != self._saved:
@@ -686,13 +687,20 @@ class AliasesViewModel(QtCore.QObject):
             self._saved = valid
             self.saved.emit()
 
-    def _apply(self, problems: dict[int, str]) -> None:
+    def _apply(self, problems: dict[int, str], warnings: dict[int, str]) -> None:
         for row in self._rows:
-            message = problems.get(row["rowId"], "")
-            row["rowState"], row["message"] = ("error" if message else ""), message
+            if row["rowId"] in problems:
+                row["rowState"], row["message"] = "error", problems[row["rowId"]]
+            elif row["rowId"] in warnings:
+                row["rowState"], row["message"] = "warning", warnings[row["rowId"]]
+            else:
+                row["rowState"], row["message"] = "", ""
             self._model.update_row(dict(row))
 
-    def _validate(self) -> dict[int, str]:
+    def _validate(self) -> tuple[dict[int, str], dict[int, str]]:
+        """Errors keep a row out of the settings; warnings do not. A target the search can't find
+        is only a warning: the catalog may be incomplete (Premiere closed, the plugin not yet
+        connected), and as an error it would delete a saved alias on the next unrelated edit."""
         translate, normalize = self._services.translate, self._services.normalize
         problems: dict[int, str] = {}
         filled = []
@@ -723,10 +731,11 @@ class AliasesViewModel(QtCore.QObject):
                     break
                 visited.add(current)
         entries = self._entries([row for row in unique if row["rowId"] not in problems])
+        warnings: dict[int, str] = {}
         for row in unique:
             if row["rowId"] not in problems and not self._services.alias_target_exists(row["target"].strip(), entries):
-                problems[row["rowId"]] = translate("aliases_target_missing", target=row["target"].strip())
-        return problems
+                warnings[row["rowId"]] = translate("aliases_target_missing", target=row["target"].strip())
+        return problems, warnings
 
     # --- the target picker ----------------------------------------------------------
 
@@ -739,7 +748,7 @@ class AliasesViewModel(QtCore.QObject):
         self.kindsChanged.emit()
         self._filter_targets()
         if any(row["alias"].strip() or row["target"].strip() for row in self._rows):
-            self._apply(self._validate())
+            self._apply(*self._validate())
         self.summaryChanged.emit()
 
     @QtCore.Slot(int)

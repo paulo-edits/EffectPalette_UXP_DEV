@@ -201,6 +201,28 @@ class PaletteBootTests(unittest.TestCase):
             shortcuts.refresh()   # back to what the settings file really holds
             self.palette.app_window.hide()
 
+    def test_aliases_section_saves_valid_rows_only(self):
+        from unittest import mock
+        self.palette.show_app_window("aliases")
+        self._settle(0.1)
+        aliases = self.palette.aliases_settings
+        before = len(aliases.model.rows())
+        row_id = None
+        try:
+            with mock.patch.object(app, "save_alias_entries") as save:   # never the real settings file
+                row_id = aliases.add_alias()
+                aliases.set_alias(row_id, "zz-boot-test")   # no target: an error, so not saved
+                aliases.flush()
+                save.assert_not_called()
+                self.assertEqual(aliases.model.rows()[-1]["rowState"], "error")
+        finally:
+            if row_id is not None:
+                aliases.remove(row_id)
+                with mock.patch.object(app, "save_alias_entries"):
+                    aliases.flush()
+            self.assertEqual(len(aliases.model.rows()), before)
+            self.palette.app_window.hide()
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()

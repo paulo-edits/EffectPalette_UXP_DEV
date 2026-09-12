@@ -562,6 +562,12 @@ def command_names(language: str) -> PremiereCommandNames:
 
 ## Part 2 — Plan C: the Aliases section
 
+Decision made while building (found by the Aliases boot test): a target the search can't find
+*right now* is an amber warning and the alias is still saved. As an error it kept the row out of
+the settings, so with an incomplete catalog (Premiere closed, the plugin not yet connected) the
+next unrelated edit would have deleted every saved alias pointing at a missing target. Missing
+alias or target, duplicates and cycles stay errors (red, not saved).
+
 ### Task 4: `DictListModel`, services and the Aliases view-model
 
 **Files:** Modify `companion/settings_view_models.py`; test `companion/tests/test_settings_view_models.py`.
@@ -656,10 +662,22 @@ class AliasesViewModelTests(unittest.TestCase):
         self.assertEqual(self.row(first)["message"], "aliases_cycle")
         self.assertEqual(self.row(second)["message"], "aliases_cycle")
 
-    def test_a_target_the_search_cannot_find_is_marked(self):
+    def test_a_target_the_search_cannot_find_is_a_warning_and_still_saved(self):
         row_id = self.add("zz", "Nothing Here")
         self.vm.flush()
-        self.assertEqual(self.row(row_id)["message"], "aliases_target_missing|target=Nothing Here")
+        self.assertEqual((self.row(row_id)["rowState"], self.row(row_id)["message"]),
+                         ("warning", "aliases_target_missing|target=Nothing Here"))
+        self.assertEqual(self.services.calls,
+                         [("save_alias_entries", [("gb", "Gaussian Blur"), ("zz", "Nothing Here")])])
+
+    def test_a_saved_alias_whose_target_is_missing_survives_an_unrelated_edit(self):
+        self.services.aliases = [{"alias": "gb", "target": "Gaussian Blur"}, {"alias": "old", "target": "Gone Effect"}]
+        self.vm = AliasesViewModel(self.services)
+        self.assertEqual(self.rows()[1]["rowState"], "warning")
+        self.add("cd", "Cross Dissolve")
+        self.vm.flush()
+        self.assertEqual(self.services.calls, [("save_alias_entries", [
+            ("gb", "Gaussian Blur"), ("old", "Gone Effect"), ("cd", "Cross Dissolve")])])
 
     def test_an_alias_of_an_alias_is_valid(self):
         self.add("g2", "gb")
@@ -667,8 +685,10 @@ class AliasesViewModelTests(unittest.TestCase):
         self.assertEqual(self.services.calls[0][1], [("gb", "Gaussian Blur"), ("g2", "gb")])
 
     def test_fixing_a_row_saves_it(self):
-        row_id = self.add("dn", "Nope")
+        row_id = self.vm.add_alias()
+        self.vm.set_alias(row_id, "dn")
         self.vm.flush()
+        self.assertEqual(self.services.calls, [])
         self.vm.set_target(row_id, "DeNoise")
         self.vm.flush()
         self.assertEqual(self.row(row_id)["rowState"], "")
@@ -789,8 +809,9 @@ class AliasesViewModel(QtCore.QObject):
     """The Aliases section: short names for search queries, edited in place and saved as you go.
 
     Every change is checked a moment later, so a burst of typing costs one pass: alias and target
-    both filled, no duplicate alias, no cycle, a target the search finds. Rows that pass are
-    written; a row with a problem stays here, marked, and is not saved until it is fixed.
+    both filled, no duplicate alias, no cycle. Rows that pass are written; a row with a problem
+    stays here, marked red, and is not saved until it is fixed. A target the search can't find
+    right now is marked amber but kept -- the catalog may just be incomplete.
     """
 
     SAVE_DELAY_MS = 400
@@ -920,8 +941,8 @@ class AliasesViewModel(QtCore.QObject):
             return
         self._save_timer.stop()
         self._save_pending = False
-        problems = self._validate()
-        self._apply(problems)
+        problems, warnings = self._validate()
+        self._apply(problems, warnings)
         valid = self._entries([row for row in self._rows if row["rowId"] not in problems
                                and row["alias"].strip() and row["target"].strip()])
         if valid != self._saved:
@@ -929,13 +950,20 @@ class AliasesViewModel(QtCore.QObject):
             self._saved = valid
             self.saved.emit()
 
-    def _apply(self, problems: dict[int, str]) -> None:
+    def _apply(self, problems: dict[int, str], warnings: dict[int, str]) -> None:
         for row in self._rows:
-            message = problems.get(row["rowId"], "")
-            row["rowState"], row["message"] = ("error" if message else ""), message
+            if row["rowId"] in problems:
+                row["rowState"], row["message"] = "error", problems[row["rowId"]]
+            elif row["rowId"] in warnings:
+                row["rowState"], row["message"] = "warning", warnings[row["rowId"]]
+            else:
+                row["rowState"], row["message"] = "", ""
             self._model.update_row(dict(row))
 
-    def _validate(self) -> dict[int, str]:
+    def _validate(self) -> tuple[dict[int, str], dict[int, str]]:
+        """Errors keep a row out of the settings; warnings do not. A target the search can't find
+        is only a warning: the catalog may be incomplete (Premiere closed, the plugin not yet
+        connected), and as an error it would delete a saved alias on the next unrelated edit."""
         translate, normalize = self._services.translate, self._services.normalize
         problems: dict[int, str] = {}
         filled = []
@@ -966,10 +994,11 @@ class AliasesViewModel(QtCore.QObject):
                     break
                 visited.add(current)
         entries = self._entries([row for row in unique if row["rowId"] not in problems])
+        warnings: dict[int, str] = {}
         for row in unique:
             if row["rowId"] not in problems and not self._services.alias_target_exists(row["target"].strip(), entries):
-                problems[row["rowId"]] = translate("aliases_target_missing", target=row["target"].strip())
-        return problems
+                warnings[row["rowId"]] = translate("aliases_target_missing", target=row["target"].strip())
+        return problems, warnings
 
     # --- the target picker ----------------------------------------------------------
 
@@ -982,7 +1011,7 @@ class AliasesViewModel(QtCore.QObject):
         self.kindsChanged.emit()
         self._filter_targets()
         if any(row["alias"].strip() or row["target"].strip() for row in self._rows):
-            self._apply(self._validate())
+            self._apply(*self._validate())
         self.summaryChanged.emit()
 
     @QtCore.Slot(int)
@@ -1471,10 +1500,9 @@ In `AppWindow.qml`, `page_aliases` gets `fillsHeight: true` and `AliasesSection 
         try:
             with mock.patch.object(app, "save_alias_entries") as save:   # never the real settings file
                 row_id = aliases.add_alias()
-                aliases.set_alias(row_id, "zz-boot-test")
-                aliases.set_target(row_id, "no such effect anywhere")
+                aliases.set_alias(row_id, "zz-boot-test")   # no target: an error, so not saved
                 aliases.flush()
-                save.assert_not_called()   # the target is not found: marked, not saved
+                save.assert_not_called()
                 self.assertEqual(aliases.model.rows()[-1]["rowState"], "error")
         finally:
             aliases.remove(row_id)
@@ -1488,8 +1516,8 @@ In `AppWindow.qml`, `page_aliases` gets `fillsHeight: true` and `AliasesSection 
 
 ```python
     "aliases_add": {"en": "Add alias", "pt": "Adicionar alias"},
-    "aliases_hint": {"en": "Short names for anything the palette can search. Type the alias, then pick what it stands for.",
-                     "pt": "Nomes curtos para qualquer coisa que a paleta pesquisa. Digite o alias e escolha o que ele representa."},
+    "aliases_hint": {"en": "Type the alias, then pick what it stands for.",
+                     "pt": "Digite o alias e escolha o que ele representa."},
     "aliases_alias_placeholder": {"en": "alias", "pt": "alias"},
     "aliases_choose_target": {"en": "Choose a target…", "pt": "Escolha um alvo…"},
     "aliases_remove": {"en": "Remove alias", "pt": "Remover alias"},

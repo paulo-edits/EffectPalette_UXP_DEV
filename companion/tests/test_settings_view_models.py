@@ -404,10 +404,22 @@ class AliasesViewModelTests(unittest.TestCase):
         self.assertEqual(self.row(first)["message"], "aliases_cycle")
         self.assertEqual(self.row(second)["message"], "aliases_cycle")
 
-    def test_a_target_the_search_cannot_find_is_marked(self):
+    def test_a_target_the_search_cannot_find_is_a_warning_and_still_saved(self):
         row_id = self.add("zz", "Nothing Here")
         self.vm.flush()
-        self.assertEqual(self.row(row_id)["message"], "aliases_target_missing|target=Nothing Here")
+        self.assertEqual((self.row(row_id)["rowState"], self.row(row_id)["message"]),
+                         ("warning", "aliases_target_missing|target=Nothing Here"))
+        self.assertEqual(self.services.calls,
+                         [("save_alias_entries", [("gb", "Gaussian Blur"), ("zz", "Nothing Here")])])
+
+    def test_a_saved_alias_whose_target_is_missing_survives_an_unrelated_edit(self):
+        self.services.aliases = [{"alias": "gb", "target": "Gaussian Blur"}, {"alias": "old", "target": "Gone Effect"}]
+        self.vm = AliasesViewModel(self.services)
+        self.assertEqual(self.rows()[1]["rowState"], "warning")
+        self.add("cd", "Cross Dissolve")
+        self.vm.flush()
+        self.assertEqual(self.services.calls, [("save_alias_entries", [
+            ("gb", "Gaussian Blur"), ("old", "Gone Effect"), ("cd", "Cross Dissolve")])])
 
     def test_an_alias_of_an_alias_is_valid(self):
         self.add("g2", "gb")
@@ -415,8 +427,10 @@ class AliasesViewModelTests(unittest.TestCase):
         self.assertEqual(self.services.calls[0][1], [("gb", "Gaussian Blur"), ("g2", "gb")])
 
     def test_fixing_a_row_saves_it(self):
-        row_id = self.add("dn", "Nope")
+        row_id = self.vm.add_alias()
+        self.vm.set_alias(row_id, "dn")
         self.vm.flush()
+        self.assertEqual(self.services.calls, [])
         self.vm.set_target(row_id, "DeNoise")
         self.vm.flush()
         self.assertEqual(self.row(row_id)["rowState"], "")
