@@ -180,6 +180,27 @@ class PaletteBootTests(unittest.TestCase):
             finally:
                 self.palette.general_settings.set_animations(original)
 
+    def test_shortcuts_section_saves_and_reloads_live(self):
+        from unittest import mock
+        self.palette.show_app_window("shortcuts")
+        self._settle(0.1)
+        shortcuts = self.palette.shortcuts_settings
+        self.assertGreater(shortcuts.model.rowCount(), 0)
+        key = shortcuts.model.rows()[0]["key"]
+        listener = mock.Mock()
+        listener.failed_custom_entry_indexes.return_value = ()
+        try:
+            with mock.patch.object(app, "save_custom_hotkey_entries") as save, \
+                 mock.patch.object(self.palette, "hotkey_listener", listener, create=True):
+                shortcuts.assign(key, "Ctrl+Alt+Shift+Win+F24")
+                shortcuts.flush()
+                save.assert_called_once()   # never the real settings file
+                self.assertEqual(save.call_args.args[0][-1]["shortcut"], "Ctrl+Alt+Shift+Win+F24")
+                listener.reload.assert_called_once()
+        finally:
+            shortcuts.refresh()   # back to what the settings file really holds
+            self.palette.app_window.hide()
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()

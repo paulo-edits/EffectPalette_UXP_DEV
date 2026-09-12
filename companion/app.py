@@ -29,7 +29,8 @@ from palette_view_models import ApplyController, PaletteViewModel
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
 import shortcut_keys
-from settings_view_models import GeneralSettingsViewModel
+from settings_view_models import GeneralSettingsViewModel, ShortcutsViewModel
+from shortcut_keys import install_shortcut_capture
 from window_chrome import ChromeMetrics, WindowChrome
 
 try:
@@ -362,6 +363,33 @@ STRINGS: dict[str, dict[str, str]] = {
     "settings_palette_shortcut_hint": {"en": "Global shortcut, works over Premiere",
                                        "pt": "Atalho global, funciona sobre o Premiere"},
     "settings_quit_shortcut": {"en": "Quit FX.palette", "pt": "Encerrar o FX.palette"},
+    "shortcut_action_open_palette": {"en": "Open FX.palette", "pt": "Abrir FX.palette"},
+    "shortcut_action_nest": {"en": "Create nested sequence", "pt": "Criar sequência aninhada"},
+    "shortcuts_cat_fxpalette": {"en": "FX.palette", "pt": "FX.palette"},
+    "shortcuts_cat_labels": {"en": "Labels", "pt": "Labels"},
+    "shortcuts_cat_aliases": {"en": "Aliases", "pt": "Aliases"},
+    "shortcuts_cat_video": {"en": "Video effects", "pt": "Efeitos de vídeo"},
+    "shortcuts_cat_audio": {"en": "Audio effects", "pt": "Efeitos de áudio"},
+    "shortcuts_cat_transitions": {"en": "Transitions", "pt": "Transições"},
+    "shortcuts_cat_presets": {"en": "Presets", "pt": "Presets"},
+    "shortcuts_cat_favorites": {"en": "Favorites", "pt": "Favoritos"},
+    "shortcuts_cat_custom": {"en": "Custom", "pt": "Personalizados"},
+    "shortcuts_alias_target": {"en": "Target: {target}", "pt": "Alvo: {target}"},
+    "shortcuts_search_placeholder": {"en": "Search commands…", "pt": "Pesquisar comandos…"},
+    "shortcuts_all_categories": {"en": "All categories", "pt": "Todas as categorias"},
+    "shortcuts_assigned_only": {"en": "Assigned only", "pt": "Somente atribuídos"},
+    "shortcuts_hint": {"en": "Select a command and press Enter, or click its shortcut. Esc cancels, Backspace clears.",
+                       "pt": "Selecione um comando e pressione Enter, ou clique no atalho. Esc cancela, Backspace remove."},
+    "shortcuts_press_keys": {"en": "Press keys…", "pt": "Pressione as teclas…"},
+    "shortcuts_summary": {"en": "{count} commands · {assigned} assigned", "pt": "{count} comandos · {assigned} atribuídos"},
+    "shortcuts_invalid": {"en": "That key can't be used in a shortcut.", "pt": "Essa tecla não pode ser usada em um atalho."},
+    "shortcuts_reserved": {"en": "{shortcut} is reserved for {owner}.", "pt": "{shortcut} é reservado para {owner}."},
+    "shortcuts_reserved_palette": {"en": "opening the palette", "pt": "abrir a paleta"},
+    "shortcuts_reserved_quit": {"en": "quitting FX.palette", "pt": "encerrar o FX.palette"},
+    "shortcuts_duplicate": {"en": "{shortcut} is already used by “{name}”.", "pt": "{shortcut} já é usado por “{name}”."},
+    "shortcuts_premiere_conflict": {"en": "Also a Premiere shortcut: {commands}", "pt": "Também é atalho do Premiere: {commands}"},
+    "shortcuts_register_failed": {"en": "Windows didn't accept this shortcut. Another app may be using it.",
+                                  "pt": "O Windows não aceitou este atalho. Outro app pode estar usando."},
     # Result-row type badges
     "type_effect": {"en": "Effect", "pt": "Efeito"},
     "type_preset": {"en": "Preset", "pt": "Preset"},
@@ -3402,6 +3430,37 @@ class AppSettingsServices:
     def set_startup_enabled(self, enabled: bool) -> bool:
         return set_startup_registry_enabled(enabled)
 
+    def premiere_labels(self) -> list[dict]:
+        return list(load_premiere_label_preferences())
+
+    def alias_entries(self) -> list[dict]:
+        return load_alias_entries()
+
+    def catalog_items(self) -> list[dict]:
+        return list(self.palette.loader.snapshot.all_items)
+
+    def hotkey_entries(self) -> list[dict]:
+        return load_custom_hotkey_entries()
+
+    def save_hotkey_entries(self, entries: list[dict]) -> None:
+        save_custom_hotkey_entries(entries)
+
+    def reload_hotkeys(self) -> tuple[int, ...]:
+        listener = getattr(self.palette, "hotkey_listener", None)
+        if listener is None:
+            return ()
+        listener.reload()
+        return listener.failed_custom_entry_indexes()
+
+    def premiere_shortcut_conflicts(self) -> dict:
+        return load_premiere_shortcut_conflicts()
+
+    def parse_shortcut(self, text: str):
+        return parse_hotkey_shortcut(text)
+
+    def normalize(self, text: str) -> str:
+        return normalize_search_text(text)
+
     def translate(self, key: str, **kwargs) -> str:
         return tr(key, **kwargs)
 
@@ -3438,7 +3497,10 @@ class QtEffectPalette:
         self._app_window_chrome = None
         self.tray = None
         self._build()
-        self.general_settings = GeneralSettingsViewModel(AppSettingsServices(self))
+        self._settings_services = AppSettingsServices(self)
+        self.general_settings = GeneralSettingsViewModel(self._settings_services)
+        # Built on the window's first open: it reads every catalog and Premiere's keyboard profile.
+        self.shortcuts_settings = None
         self._start_file_watcher()
 
     def _build(self):
@@ -3739,6 +3801,8 @@ class QtEffectPalette:
         general = getattr(self, "general_settings", None)
         if general is not None:
             general.refresh()
+        if getattr(self, "shortcuts_settings", None) is not None:
+            self.shortcuts_settings.refresh()
 
     def _manual_refresh(self):
         if self.apply_controller.state in {"busy", "success"}:
@@ -3858,12 +3922,16 @@ class QtEffectPalette:
 
     def _app_window_context(self) -> dict:
         """Section view-models the app window binds to; set before AppWindow.qml loads."""
-        return {"general": self.general_settings}
+        self.shortcuts_settings = ShortcutsViewModel(self._settings_services)
+        return {"general": self.general_settings, "shortcuts": self.shortcuts_settings}
 
     def show_app_window(self, section: str = "general"):
         self.general_settings.refresh()  # start-up or language may have changed elsewhere
         if self.app_window is None:
             self.app_window = self.qml_host.load_app_window(self._app_window_context())
+            self._shortcut_capture = install_shortcut_capture(self.app_window, self.shortcuts_settings)
+        else:
+            self.shortcuts_settings.refresh()  # catalogs, aliases or Premiere's profile may have changed
         window = self.app_window
         window.showSection(section)
         first_show = self._app_window_chrome is None
@@ -3907,6 +3975,8 @@ class QtEffectPalette:
         center.activateWindow()
 
     def shutdown(self):
+        if getattr(self, "shortcuts_settings", None) is not None:
+            self.shortcuts_settings.flush(register=False)  # a change made just before quitting
         if self.window_controller is not None:
             self.window_controller.cancel_focus_attempts()
         for job_name in (

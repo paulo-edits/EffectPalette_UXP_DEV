@@ -20,7 +20,8 @@ Rectangle {
     width: ListView.view ? ListView.view.width : 0
     height: message.length > 0 ? 58 : 44
     radius: Theme.radiusSm
-    color: ListView.isCurrentItem ? Theme.surfaceOverlay : "transparent"
+    // The keyboard's row, shown only while the list has focus -- not a selection on open.
+    color: ListView.isCurrentItem && ListView.view.activeFocus ? Theme.surfaceOverlay : "transparent"
 
     MouseArea {
         anchors.fill: parent

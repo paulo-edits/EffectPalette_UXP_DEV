@@ -1311,7 +1311,8 @@ Rectangle {
     width: ListView.view ? ListView.view.width : 0
     height: message.length > 0 ? 58 : 44
     radius: Theme.radiusSm
-    color: ListView.isCurrentItem ? Theme.surfaceOverlay : "transparent"
+    // The keyboard's row, shown only while the list has focus -- not a selection on open.
+    color: ListView.isCurrentItem && ListView.view.activeFocus ? Theme.surfaceOverlay : "transparent"
 
     MouseArea {
         anchors.fill: parent
@@ -1574,8 +1575,8 @@ Expected: FAIL — `AttributeError: 'QtEffectPalette' object has no attribute 's
     "shortcuts_search_placeholder": {"en": "Search commands…", "pt": "Pesquisar comandos…"},
     "shortcuts_all_categories": {"en": "All categories", "pt": "Todas as categorias"},
     "shortcuts_assigned_only": {"en": "Assigned only", "pt": "Somente atribuídos"},
-    "shortcuts_hint": {"en": "Select a command and press Enter, or click its shortcut. Esc cancels, Backspace clears. F13–F24 work well with a Stream Deck.",
-                       "pt": "Selecione um comando e pressione Enter, ou clique no atalho. Esc cancela, Backspace remove. F13–F24 funcionam bem com um Stream Deck."},
+    "shortcuts_hint": {"en": "Select a command and press Enter, or click its shortcut. Esc cancels, Backspace clears.",
+                       "pt": "Selecione um comando e pressione Enter, ou clique no atalho. Esc cancela, Backspace remove."},
     "shortcuts_press_keys": {"en": "Press keys…", "pt": "Pressione as teclas…"},
     "shortcuts_summary": {"en": "{count} commands · {assigned} assigned", "pt": "{count} comandos · {assigned} atribuídos"},
     "shortcuts_invalid": {"en": "That key can't be used in a shortcut.", "pt": "Essa tecla não pode ser usada em um atalho."},
