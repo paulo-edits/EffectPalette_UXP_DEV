@@ -108,10 +108,10 @@ Window {
             objectName: "page_shortcuts"
             anchors.fill: parent
             visible: win.section === "shortcuts"
+            fillsHeight: true
             title: i18n.t("section_shortcuts") + i18n.retranslate
             description: i18n.t("section_shortcuts_desc") + i18n.retranslate
-            Text { text: i18n.t("section_coming_soon") + i18n.retranslate; color: Theme.textFaint
-                   font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody }
+            ShortcutsSection {}
         }
         SectionPage {
             objectName: "page_aliases"

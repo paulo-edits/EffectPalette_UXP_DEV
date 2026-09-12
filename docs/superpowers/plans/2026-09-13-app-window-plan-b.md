@@ -498,7 +498,7 @@ class ShortcutsViewModelTests(unittest.TestCase):
 
     def test_search_needs_every_token_across_name_category_and_description(self):
         self.vm.set_query("blur gauss")
-        self.assertEqual(self.names(), ["Gaussian Blur"])
+        self.assertEqual(self.names(), ["gb", "Gaussian Blur"])  # the alias matches through its target
         self.vm.set_query("sharpen")  # the effect's own category (its description)
         self.assertEqual(self.names(), ["Gaussian Blur"])
         self.vm.set_query("")
@@ -616,7 +616,7 @@ class ShortcutsViewModelTests(unittest.TestCase):
         self.vm.set_query("blur")
         self.vm.assign(self.key("Gaussian Blur"), "F13")
         self.vm.refresh()
-        self.assertEqual(self.names(), ["Gaussian Blur"])
+        self.assertEqual(self.names(), ["gb", "Gaussian Blur"])
         self.assertEqual(self.row("Gaussian Blur")["shortcut"], "F13")
         self.assertEqual(self.services.calls[0], ("save_hotkey_entries", ["F13"]))
 
@@ -1127,12 +1127,12 @@ class ShortcutsSectionTests(AppWindowShellTests):
 
     def test_typing_in_search_filters_the_list(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         self.assertEqual(self._find("shortcutList").property("count"), 1)
 
     def test_clicking_the_shortcut_cell_captures_ctrl_f13(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         row = self._row("Gaussian Blur")
         self._click_in(row, "shortcutCell")
         self.assertTrue(self.shortcuts.capturing)
@@ -1144,7 +1144,7 @@ class ShortcutsSectionTests(AppWindowShellTests):
 
     def test_enter_on_the_selected_row_starts_capture(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         view = self._find("shortcutList")
         view.setProperty("currentIndex", 0)
         view.forceActiveFocus()
@@ -1155,7 +1155,7 @@ class ShortcutsSectionTests(AppWindowShellTests):
 
     def test_shift_tab_while_capturing_does_not_move_focus(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         self._click_in(self._row("Gaussian Blur"), "shortcutCell")
         focused = self.window.activeFocusItem()
         self._key(QtCore.Qt.Key.Key_Backtab, QtCore.Qt.KeyboardModifier.ShiftModifier)
@@ -1164,7 +1164,7 @@ class ShortcutsSectionTests(AppWindowShellTests):
 
     def test_escape_cancels_capture(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         self._click_in(self._row("Gaussian Blur"), "shortcutCell")
         self._key(QtCore.Qt.Key.Key_Escape)
         self.assertFalse(self.shortcuts.capturing)
@@ -1172,7 +1172,7 @@ class ShortcutsSectionTests(AppWindowShellTests):
 
     def test_a_problem_shows_under_the_row(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         key = self._row("Gaussian Blur").property("key")
         self.shortcuts.assign(key, "Ctrl+Q")
         self._settle(0.05)
@@ -1182,7 +1182,7 @@ class ShortcutsSectionTests(AppWindowShellTests):
 
     def test_the_enable_switch_appears_once_assigned(self):
         self._open()
-        self._search("gaussian")
+        self._search("sharpen")
         key = self._row("Gaussian Blur").property("key")
         self.assertFalse(self._find_in(self._row("Gaussian Blur"), "enableSwitch").isVisible())
         self.shortcuts.assign(key, "F13")
