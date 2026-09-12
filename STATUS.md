@@ -99,10 +99,8 @@ A dead-code / reliability / performance pass over the whole repository. Details 
   `timeline.organizeNativeNest` action until the new sequence exists and is filed. Both native
   keystroke paths (Nest, Label) also wait until Premiere is actually foreground before sending.
   Two consecutive native Nests verified in Premiere (`TECHNICAL_PLAN.md`, last section).
-- **Debug window** rebuilt around the companion's own log and live diagnostics (it read a CEP
-  `worker.log` that no longer exists and sent commands to nobody). Beta reports bundle the
-  `uxp_*.json` catalogs instead of the CEP files. `beta_report` no longer `mkdir`s and double-stats
-  on every event.
+- **Debug window and beta reports removed** on 2026-09-12 (user decision). The only log left is
+  `app_log.py`'s error log, and only in the DEV build.
 - Removed leftovers: `capturedTransformCurveReference`, `QtHotkeyEditor` (superseded by
   `QtHotkeyCatalogEditor`), ~50 tk-era layout/colour constants, tk-compat shims on `QtRootAdapter`,
   write-only nest-mode preference, mojibake comments, `PIL.ImageTk` in the PyInstaller spec.
@@ -118,8 +116,12 @@ A dead-code / reliability / performance pass over the whole repository. Details 
   (plan Task 10) and the host tests in plan Task 11 (margin click-through into Premiere, second
   monitor, native Nest and Label, animations off, the packaged build). The visual pass on the
   palette is done (2026-09-11: tabs incl. Transitions, Tab / Shift+Tab, per-type row icons, status
-  strip instead of the footer, live language switching from the tray; see the last slice). Next:
-  the rest of the app — settings, shortcut editor, alias picker and debug windows (phase 3). Recent actions and "Repeat last action" were
+  strip instead of the footer, live language switching from the tray). Phase 3, the app window
+  (one QML window with General · Shortcuts · Aliases · Diagnostics): Plan A is done and
+  host-tested 2026-09-12. That covers our own title bar with Windows snap layouts, the General
+  section applied live, and the beta tooling removed. It's still reached only from the DEV tray item
+  "App window (preview)". Next: Plans B–D (Shortcuts, Aliases, then Diagnostics plus retiring the
+  old settings, shortcut and alias windows). Recent actions and "Repeat last action" were
   removed on 2026-09-11. See `TECHNICAL_PLAN.md` (last slice),
   `docs/superpowers/plans/2026-09-08-qml-palette.md` and
   `docs/superpowers/specs/2026-09-07-companion-qml-ui-rewrite-design.md`.

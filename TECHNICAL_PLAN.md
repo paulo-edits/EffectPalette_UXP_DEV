@@ -1531,3 +1531,48 @@ above.
 ### Next
 
 The rest of the app (spec phase 3): the settings, shortcut editor, alias picker and debug windows.
+
+## Slice: app window, Plan A (UI rewrite, phase 3) — 2026-09-12
+
+Spec `docs/superpowers/specs/2026-09-12-app-window-design.md`, plan
+`docs/superpowers/plans/2026-09-12-app-window-plan-a.md`. One QML app window (General · Shortcuts ·
+Aliases · Diagnostics) will replace the settings center, the shortcut editor and the alias picker.
+Plan A builds the window and the General section; the other sections are placeholders.
+
+### What changed
+
+- **Beta tooling removed (user decision).** The debug window, `beta_report.py`, every telemetry
+  event, the Premiere monitor and feedback prompt, and the tray's debug/beta items are gone. What's
+  left is `app_log.py`: an error log in the DEV build only (`companion/data/fxpalette.log`, capped
+  at 256 KB, oldest half dropped). The installed build (`sys.frozen`) writes no log.
+- **Our own title bar on a real Windows window** (`window_chrome.py`). `WM_NCCALCSIZE` makes the
+  whole window client area. `WM_NCHITTEST` returns caption, resize edges and `HTMAXBUTTON`, so
+  Windows 11 snap layouts work. DWM supplies the dark frame, rounded corners and shadow. A spike
+  proved this before we committed to it; the user's hand test passed. The only snag was Alt+Space,
+  which Raycast takes.
+- **Layout E:** a title bar plus a labelled rail. The window only hides on close, so it keeps its
+  state. For now the DEV-only tray item "App window (preview)" opens it.
+- **General section** (`settings_view_models.GeneralSettingsViewModel` over `AppSettingsServices`):
+  language, interface animations, preset easing and start with Windows. Every change applies and
+  saves as soon as it's made; there's no Save button. If Windows refuses the start-up change, an
+  inline error appears and the switch stays put. Animations are now a live binding
+  (`PaletteMetrics.animationsEnabled`), so turning them off reaches the palette straight away. A
+  language change reaches the palette, the window and the tray menu.
+
+### Evidence
+
+Off-host: `npm run validate` passes (261 tests); pyflakes is clean. I rendered the General section on
+the real platform in English and Portuguese, plus the refused start-up state.
+
+**Host (user's own session, 2026-09-12):** the user tried the app window from the DEV tray item and
+reported everything working:
+- drag, resize, snap, snap layouts, maximise and restore
+- close and reopen
+- each General setting applied live: language across the palette, the window and the tray; animations
+  off; start with Windows
+
+### Next
+
+Plan B (the Shortcuts section), then C (Aliases with the target panel), then D (Diagnostics,
+switching the tray entries over, and deleting `QtSettingsCenter`, `QtHotkeyCatalogEditor` and
+`QtAliasTargetPicker`).
