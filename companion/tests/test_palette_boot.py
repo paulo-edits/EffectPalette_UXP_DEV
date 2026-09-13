@@ -231,6 +231,37 @@ class PaletteBootTests(unittest.TestCase):
                                 "executor", "preset_catalog"])
         self.palette.app_window.hide()
 
+    def test_confirming_the_nest_panel_takes_the_resolved_route(self):
+        from unittest import mock
+        effect = next(item for item in app.TIMELINE_ACTIONS if item.get("action") == "nest")
+
+        # Native: Premiere's own Nest keystroke, as the widget palette routed it.
+        self.palette._pending_nest_effect = dict(effect)
+        with mock.patch.object(app, "resolve_nest_mode", return_value="premiere"), \
+             mock.patch.object(self.palette, "_execute_timeline_action", return_value=True) as native, \
+             mock.patch.object(app, "execute_effect_through_adapter") as api:
+            self.palette._confirm_nest_options("Interview")
+        native.assert_called_once()
+        sent = native.call_args.args[0]
+        self.assertEqual((sent["nestMode"], sent["nestName"], sent["nestBin"]),
+                         ("premiere", "Interview", app.DEFAULT_NEST_BIN))
+        api.assert_not_called()
+
+        # API: through the normal apply, so the palette is busy and polls for the result.
+        self.palette._pending_nest_effect = dict(effect)
+        with mock.patch.object(app, "resolve_nest_mode", return_value="api"), \
+             mock.patch.object(app, "execute_effect_through_adapter", return_value=123.0) as api:
+            try:
+                self.palette._confirm_nest_options("")
+                self.assertTrue(self.palette.apply_controller.busy)
+                self.assertEqual(api.call_args.args[1]["nestMode"], "api")
+                self.assertEqual(api.call_args.args[1]["nestBin"], app.DEFAULT_NEST_BIN)
+            finally:
+                if self.palette._apply_poll_job is not None:
+                    self.palette.root.after_cancel(self.palette._apply_poll_job)
+                    self.palette._apply_poll_job = None
+                self.palette.apply_controller.reset()
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()

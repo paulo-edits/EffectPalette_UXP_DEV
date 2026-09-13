@@ -3125,9 +3125,19 @@ class QtEffectPalette:
         self._close_nest_options(restore=False)
         if not effect:
             return
-        payload = dict(effect)
-        payload["nestName"] = (nest_name or "").strip()
-        self._dispatch_apply(payload)
+        effect = dict(effect)
+        effect.update({
+            # Premiere's own Nest (the profile's cmd.clip.nestify keystroke) unless the selection
+            # spans several audio tracks, which only the plugin's createNest merges -- the route
+            # the widget palette took and custom shortcuts still take.
+            "nestMode": resolve_nest_mode("auto", self.execution_adapter),
+            "nestName": (nest_name or "").strip(),
+            "nestBin": DEFAULT_NEST_BIN,
+        })
+        if self._execute_timeline_action(effect):
+            return
+        # The API route goes through the normal apply: busy state, status polling, auto-close.
+        self._begin_apply(effect)
 
     def _execute_timeline_action(self, effect: dict) -> bool:
         if effect.get("action") != "nest":
