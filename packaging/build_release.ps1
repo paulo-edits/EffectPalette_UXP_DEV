@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.54.0",
+    [string]$Version = "0.55.0",
     [string]$Python = "python",
     [switch]$InstallBuildDeps,
     [switch]$SkipInstaller
@@ -116,10 +116,12 @@ if ($SkipInstaller) {
     exit 0
 }
 
+Write-Step "Packaging the UXP plugin (.ccx) from the staged runtime files"
+# A .ccx is a plain zip of the plugin folder. package_plugin.py builds it from exactly the files
+# scripts/stage-plugin.js stages; UDT's own Package command zipped the whole repository instead.
+Invoke-Checked $Python @((Join-Path $Root "packaging\package_plugin.py"))
+
 Write-Step "Locating the packaged UXP plugin (.ccx)"
-# Built once via the UXP Developer Tool's own "Package" flyout menu item - not something this
-# script (or Claude Code, lacking GUI access to UDT) can automate. Drop the resulting .ccx into
-# packaging\dist\ before running this script without -SkipInstaller.
 $ccxCandidates = @()
 if (Test-Path $CcxDir) {
     $ccxCandidates = Get-ChildItem -Path $CcxDir -Filter "*.ccx" -File

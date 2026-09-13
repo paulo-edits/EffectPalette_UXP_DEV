@@ -2295,12 +2295,11 @@ async function applyImportedEffectPreset(action) {
   const runtimeFilters = dedupedFilters.slice().reverse().map((filter) => ({
     ...filter,
     preparedParameters: filter.parameters.map((source) => {
-      // Fail closed rather than silently applying a coerced value: opaque parameters have no
-      // official ComponentParam representation this project can write, per the Distortion/Lumetri
-      // curve findings in PRESET_UXP_RESEARCH.md.
-      if (source.arbitrary) {
-        throw new Error(`Parameter ${source.index} (${source.name || "unnamed"}) of ${filter.matchName} is stored as opaque/arbitrary data with no official value or write path; this preset cannot be reconstructed.`);
-      }
+      // Opaque parameters have no official ComponentParam representation this project can write
+      // (the Distortion/Lumetri curve findings in PRESET_UXP_RESEARCH.md). They are left at the
+      // effect's default and reported in skippedParameters instead of blocking the whole preset -
+      // the user's call (2026-09-13): apply what can be applied and say what was left out.
+      if (source.arbitrary) return { source, mode: "skipped" };
       if (!source.timeVarying || !source.keyframes) {
         return { source, mode: "static", hostValue: parsePrfpsetStaticHostValue(source) };
       }
@@ -2316,6 +2315,12 @@ async function applyImportedEffectPreset(action) {
       return { source, mode: "animated", valueType, sourceKeys };
     })
   }));
+  const skippedParameters = runtimeFilters.flatMap((filter) => filter.preparedParameters
+    .filter((item) => item.mode === "skipped")
+    .map((item) => ({
+      effect: filter.displayName || filter.matchName, matchName: filter.matchName,
+      index: item.source.index, name: item.source.name || null
+    })));
 
   // The clip must be long enough for every animated parameter's last key relative to the shared
   // AnchorInPoint, not just its own internal span, since a parameter that starts late still needs
@@ -2401,6 +2406,7 @@ async function applyImportedEffectPreset(action) {
       const filter = entry.filter;
       const component = await state.chain.getComponentAtIndex(entry.componentIndex);
       for (const item of filter.preparedParameters) {
+        if (item.mode === "skipped") continue;
         const parameter = await component.getParam(item.source.index);
         const filterLabel = filter.isAudio ? `${filter.displayName} (audio)` : filter.matchName;
         const context = `clip "${await state.target.getName()}", filter ${filterLabel}, parameter ${item.source.index} (${item.source.name || "unnamed"}, controlType ${item.source.controlType})`;
@@ -2521,6 +2527,7 @@ async function applyImportedEffectPreset(action) {
     insertionSkipped: creations.length === 0,
     insertionTransactionSucceeded, parameterTransactionSucceeded,
     perClip,
+    skippedParameters,
     reproductionModel: reconstructEasing ? "prfpset-frame-sampled-approximation" : "prfpset-principal-keyframes-only",
     fidelityNote: reconstructEasing
       ? "Frame-sampled easing is an approximation; the official UXP API exposes no Point/scalar tangent or velocity surface to restore exact curves. Host-verified accurate for typical speed/influence values; a keyframe with 100% influence on both sides (an extreme, uncommon ease setting) is a known-inaccurate case - see derivePrfpsetTemporalCurve's comment."

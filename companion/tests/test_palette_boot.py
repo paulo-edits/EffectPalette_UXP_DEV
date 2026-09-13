@@ -262,6 +262,26 @@ class PaletteBootTests(unittest.TestCase):
                     self.palette._apply_poll_job = None
                 self.palette.apply_controller.reset()
 
+    def test_a_partially_applied_preset_says_what_was_left_out(self):
+        from unittest import mock
+        adapter = self.palette.execution_adapter
+        data = {"skippedParameters": [{"effect": "Impact Wiggle", "matchName": "AE.Impact_Wiggle_FX",
+                                       "index": 17, "name": "Curve Graph"}]}
+        self.palette.apply_controller.begin({"name": "Soft Wiggle 01", "type": "preset"}, 42.0)
+        try:
+            with mock.patch.object(adapter, "last_response_data", return_value=data, create=True), \
+                 mock.patch.object(adapter, "is_success", return_value=True, create=True):
+                self.palette._complete_apply("done")
+            status = self.palette.view_model.statusText
+            self.assertIn("Soft Wiggle 01", status)
+            self.assertIn("Curve Graph (Impact Wiggle)", status)
+            self.assertEqual(self.palette.apply_controller.state, "success")
+        finally:
+            if self.palette._apply_close_job is not None:
+                self.palette.root.after_cancel(self.palette._apply_close_job)
+                self.palette._apply_close_job = None
+            self.palette.apply_controller.reset()
+
     def test_selection_moves(self):
         self.palette.window.setProperty("searchText", "blur")
         self._settle()

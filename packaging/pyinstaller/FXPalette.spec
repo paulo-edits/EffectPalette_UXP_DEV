@@ -46,18 +46,18 @@ APP_ICON = companion_assets / "fx_palette.ico"
 # Written into the exe's Properties -> Details tab. Without this the file shows up as a
 # nameless PyInstaller bootloader.
 version_info = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=(0, 54, 0, 0), prodvers=(0, 54, 0, 0)),
+    ffi=FixedFileInfo(filevers=(0, 55, 0, 0), prodvers=(0, 55, 0, 0)),
     kids=[
         StringFileInfo([
             StringTable("040904B0", [
                 StringStruct("CompanyName", "paulo.edits"),
                 StringStruct("FileDescription", "FX.palette - search palette for Adobe Premiere Pro"),
-                StringStruct("FileVersion", "0.54.0"),
+                StringStruct("FileVersion", "0.55.0"),
                 StringStruct("InternalName", "FX.palette"),
                 StringStruct("LegalCopyright", "Copyright (c) paulo.edits"),
                 StringStruct("OriginalFilename", "FX.palette.exe"),
                 StringStruct("ProductName", "FX.palette"),
-                StringStruct("ProductVersion", "0.54.0"),
+                StringStruct("ProductVersion", "0.55.0"),
             ]),
         ]),
         VarFileInfo([VarStruct("Translation", [1033, 1200])]),

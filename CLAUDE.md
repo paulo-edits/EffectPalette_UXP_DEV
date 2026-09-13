@@ -105,9 +105,14 @@ companion correlates responses by it alone.
 
 `timeline.applyImportedEffectPreset` reconstructs a preset from the user's `.prfpset` — Premiere
 exposes no native preset-apply API. Static values plus animated easing decoded from the file's own
-speed/influence fields and frame-sampled (`reconstructEasing`, on by default). Presets that can't be
-reconstructed faithfully (opaque `ArbVideoComponentParam` — Lumetri Color, Sapphire, etc.) fail
-closed with a named error rather than applying a wrong result.
+speed/influence fields and frame-sampled (`reconstructEasing`, on by default). Parameters stored as
+opaque data (`ArbVideoComponentParam` — Lumetri Color curves, Impact Wiggle's Curve Graph, Sapphire,
+etc.) have no official write path: they are left at the effect's default and returned as
+`skippedParameters`, and the palette names them ("[Applied] X — without: …"). Until 2026-09-13 such
+presets failed closed; the user chose apply-anyway.
+
+The plugin `.ccx` is a plain zip of the runtime files `scripts/stage-plugin.js` stages;
+`packaging/package_plugin.py` builds it and `build_release.ps1` runs that step.
 
 ## Hard constraints
 

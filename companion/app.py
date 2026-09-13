@@ -469,6 +469,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "status_requesting_refresh": {"en": "Requesting update from Premiere...", "pt": "Solicitando atualizacao ao Premiere..."},
     "status_no_response": {"en": "Premiere did not respond", "pt": "Premiere nao respondeu"},
     "status_applied": {"en": "[Applied] {name}", "pt": "[Aplicado] {name}"},
+    "status_applied_partial": {"en": "[Applied] {name} — without: {skipped}",
+                               "pt": "[Aplicado] {name} — sem: {skipped}"},
     "status_send_failed": {"en": "Failed to send command", "pt": "Falha ao enviar comando"},
     "status_creating_track": {"en": "Creating track...", "pt": "Criando track..."},
     "status_apply_cancelled": {"en": "Application cancelled", "pt": "Aplicacao cancelada"},
@@ -574,7 +576,7 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
-APP_VERSION = "0.54.0"  # kept equal to manifest.json by test_app.AppVersionTests
+APP_VERSION = "0.55.0"  # kept equal to manifest.json by test_app.AppVersionTests
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -615,6 +617,8 @@ APPLY_STATUS_POLL_MS = 60
 # unreachable for as long as this module kept its own parallel copy of them.
 APPLY_STATUS_TIMEOUT_GRACE_MS = 2000
 APPLY_SUCCESS_CLOSE_DELAY_MS = 300
+# Long enough to read which settings a preset could not reproduce before the palette closes.
+APPLY_PARTIAL_CLOSE_DELAY_MS = 4000
 
 
 def apply_status_timeout_ms(effect: dict) -> float:
@@ -3007,15 +3011,31 @@ class QtEffectPalette:
         self.apply_controller.complete(status)
 
         if self.apply_controller.state == "success":
-            self.view_model.set_status_override(tr("status_applied", name=effect_name))
+            skipped = self._skipped_preset_parameters()
+            if skipped:
+                self.view_model.set_status_override(tr("status_applied_partial", name=effect_name, skipped=skipped))
+            else:
+                self.view_model.set_status_override(tr("status_applied", name=effect_name))
             self._apply_close_job = self.root.after(
-                APPLY_SUCCESS_CLOSE_DELAY_MS,
+                APPLY_PARTIAL_CLOSE_DELAY_MS if skipped else APPLY_SUCCESS_CLOSE_DELAY_MS,
                 self._finish_successful_apply,
             )
             return
 
         self.view_model.set_status_override(format_apply_failure(status))
         self.window.focusSearch()
+
+    def _skipped_preset_parameters(self) -> str:
+        """The settings a preset could not reproduce (Premiere gives plugins no way to write them),
+        as "Curve Graph (Impact Wiggle)"; empty when everything was applied."""
+        reader = getattr(self.execution_adapter, "last_response_data", None)
+        data = reader(self.apply_controller.command_timestamp) if callable(reader) else None
+        labels = []
+        for entry in (data or {}).get("skippedParameters") or []:
+            if isinstance(entry, dict):
+                name = entry.get("name") or f"#{entry.get('index')}"
+                labels.append(f"{name} ({entry.get('effect') or entry.get('matchName') or '?'})")
+        return ", ".join(dict.fromkeys(labels))
 
     def _finish_successful_apply(self):
         self._apply_close_job = None
