@@ -208,4 +208,70 @@ Column {
             }
         }
     }
+
+    Card {
+        SettingRow {
+            objectName: "nestBinRow"
+            label: i18n.t("settings_nest_bin") + i18n.retranslate
+            hint: i18n.t("settings_nest_bin_hint") + i18n.retranslate
+            TextField {
+                id: nestBinField
+                objectName: "nestBinField"
+                implicitWidth: 190
+                text: general.nestBin
+                placeholder: "Nested Clips"
+                onAccepted: general.set_nest_bin(text)
+                onTextChanged: if (text.length > 0 && text !== general.nestBin) nestBinDebounce.restart()
+                Timer {
+                    id: nestBinDebounce
+                    interval: 450
+                    onTriggered: general.set_nest_bin(nestBinField.text)
+                }
+            }
+        }
+        SettingRow {
+            objectName: "nestPrefixRow"
+            divider: true
+            label: i18n.t("settings_nest_prefix") + i18n.retranslate
+            hint: i18n.t("settings_nest_prefix_hint") + i18n.retranslate
+            TextField {
+                id: nestPrefixField
+                objectName: "nestPrefixField"
+                implicitWidth: 190
+                text: general.nestPrefix
+                placeholder: "FXN-"
+                onAccepted: general.set_nest_prefix(text)
+                onTextChanged: if (text.length > 0 && text !== general.nestPrefix) nestPrefixDebounce.restart()
+                Timer {
+                    id: nestPrefixDebounce
+                    interval: 450
+                    onTriggered: general.set_nest_prefix(nestPrefixField.text)
+                }
+            }
+        }
+    }
+
+    Card {
+        SettingRow {
+            objectName: "settingsBackupRow"
+            label: i18n.t("settings_backup") + i18n.retranslate
+            hint: general.backupStatus.length > 0
+                  ? general.backupStatus
+                  : (i18n.t("settings_backup_hint") + i18n.retranslate)
+            error: general.backupError
+            Row {
+                spacing: Theme.spaceSm
+                Button {
+                    objectName: "exportSettingsButton"
+                    text: i18n.t("settings_export") + i18n.retranslate
+                    onClicked: general.export_settings()
+                }
+                Button {
+                    objectName: "importSettingsButton"
+                    text: i18n.t("settings_import") + i18n.retranslate
+                    onClicked: general.import_settings()
+                }
+            }
+        }
+    }
 }

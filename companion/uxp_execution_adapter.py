@@ -151,6 +151,10 @@ _SUPPORTED_EFFECT_TYPES = {
 # it (or any future key without a template) fails closed instead of round-tripping a request the
 # plugin can only reject.
 _GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE = {"adjustment_layer", "bars_and_tone", "black_video", "transparent_video"}
+_GENERIC_ITEM_KEYS_NATIVE_SUPPORTED = _GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE | {
+    "color_matte",
+    "universal_counting_leader",
+}
 
 # Vendor prefixes literally encoded in transition matchNames, longest-first so
 # "Universe_Transitions" is recognized before the shorter "Universe". Extracting this is not a
@@ -819,26 +823,37 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             # VideoTransition exposes no readable identity, so there is nothing to verify against.
             requested_display_name = None
         elif effect_type == "timeline_action":
-            # "nest" is the only sub-action this app.py ever builds (app.py:592) - and only when
-            # nestMode resolves to "api"; "premiere" (native Ctrl+/-style keystroke) never reaches
-            # execute_effect_through_adapter at all, so this adapter never needs to handle it.
-            if effect.get("action") != "nest":
+            sub_action = effect.get("action")
+            if sub_action == "nest":
+                nest_name = str(effect.get("nestName") or "").strip()
+                nest_prefix = str(effect.get("nestPrefix") or "FXN-").strip() or "FXN-"
+                if not nest_name:
+                    nest_name = self.next_nest_codename(prefix=nest_prefix) or display_name
+                nest_name = nest_name.strip()
+                if not nest_name:
+                    self._pending[request_id] = {"status": "error_nest_name_required"}
+                    return timestamp
+                action_type = "timeline.createNest"
+                bin_name = str(effect.get("nestBin") or "").strip() or "Nested Clips"
+                payload = {"name": nest_name, "binName": bin_name}
+                requested_display_name = None
+            elif sub_action == "remove_effects":
+                action_type = "timeline.removeEffects"
+                payload = {
+                    "scope": str(effect.get("scope") or "all").strip().lower(),
+                    "effectName": str(effect.get("effectName") or "").strip(),
+                }
+                requested_display_name = None
+            elif sub_action == "set_intrinsic_param":
+                action_type = "timeline.setIntrinsicParam"
+                payload = {
+                    "param": str(effect.get("param") or "").strip().lower(),
+                    "value": effect.get("value"),
+                }
+                requested_display_name = None
+            else:
                 self._pending[request_id] = {"status": "error_not_supported"}
                 return timestamp
-            nest_name = str(effect.get("nestName") or "").strip()
-            if not nest_name:
-                # A blank name field means "give it CEP's default codename" (FXN-001, FXN-002...),
-                # not the generic UI label "Nest clips" - confirmed against host.jsx's own
-                # _uniqueNestSequenceName, which falls back to _nextNestCodeName() the same way.
-                nest_name = self.next_nest_codename() or display_name
-            nest_name = nest_name.strip()
-            if not nest_name:
-                self._pending[request_id] = {"status": "error_nest_name_required"}
-                return timestamp
-            action_type = "timeline.createNest"
-            bin_name = str(effect.get("nestBin") or "").strip() or "Nested Clips"
-            payload = {"name": nest_name, "binName": bin_name}
-            requested_display_name = None
         elif effect_type == "project_item":
             # There is no official API to set the Project panel's own selection
             # (ProjectItemSelection is read-only), so this resolves the target by its full bin
@@ -860,11 +875,24 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             if not generic_key:
                 self._pending[request_id] = {"status": "error_generic_key_required"}
                 return timestamp
-            if generic_key not in _GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE:
-                self._pending[request_id] = {"status": "error_not_supported"}
-                return timestamp
-            action_type = "timeline.insertProjectItem"
-            payload = {"genericKey": generic_key, "editMode": "INSERT"}
+            baseline_ids = effect.get("baselineItemIds")
+            if isinstance(baseline_ids, list):
+                if generic_key not in _GENERIC_ITEM_KEYS_NATIVE_SUPPORTED:
+                    self._pending[request_id] = {"status": "error_not_supported"}
+                    return timestamp
+                action_type = "timeline.insertProjectItem"
+                payload = {
+                    "genericKey": generic_key,
+                    "baselineItemIds": list(baseline_ids),
+                    "expectedName": str(effect.get("expectedName") or ""),
+                    "editMode": "INSERT",
+                }
+            else:
+                if generic_key not in _GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE:
+                    self._pending[request_id] = {"status": "error_not_supported"}
+                    return timestamp
+                action_type = "timeline.insertProjectItem"
+                payload = {"genericKey": generic_key, "editMode": "INSERT"}
             requested_display_name = None
         elif effect_type == "favorite_item":
             if not str(effect.get("name") or "").strip():
@@ -1161,8 +1189,8 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             payload={"baselineSequenceGuids": list(baseline_guids), "name": name, "binName": bin_name},
         )
 
-    def next_nest_codename(self, timeout_ms: int = 1200) -> str | None:
-        """The same default Nest name CEP generated for a blank name field: "FXN-NNN", the
+    def next_nest_codename(self, timeout_ms: int = 1200, prefix: str = "FXN-") -> str | None:
+        """The same default Nest name CEP generated for a blank name field: "<prefix>NNN", the
         existing highest such name in the project plus one, zero-padded to 3 digits
         (host.jsx `_nextNestCodeName`). UXP's `timeline.createNest` requires a non-empty name
         up front - it has no equivalent server-side fallback - so this has to be resolved before
@@ -1171,13 +1199,44 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
 
         Returns None on failure (not connected, timeout) so the caller can fall back further.
         """
+        clean_prefix = str(prefix or "FXN-").strip() or "FXN-"
         data = self._blocking_request("diagnostics.read", "adapter-nest-codename", timeout_ms, payload={"include": ["project"]})
         if data is None:
             return None
         sequence_names = (data.get("project") or {}).get("sequenceNames") or []
+        pattern = re.compile(rf"^{re.escape(clean_prefix)}(\d+)$", re.IGNORECASE)
         highest = 0
         for name in sequence_names:
-            match = re.match(r"^FXN-(\d+)$", str(name or ""), re.IGNORECASE)
+            match = pattern.match(str(name or ""))
             if match:
                 highest = max(highest, int(match.group(1)))
-        return f"FXN-{highest + 1:03d}"
+        return f"{clean_prefix}{highest + 1:03d}"
+
+    def snapshot_root_items(self, generic_key: str, timeout_ms: int = 1500) -> dict | None:
+        """Snapshot current project item IDs and check if a reusable generic item already exists."""
+        return self._blocking_request(
+            "timeline.snapshotRootItems",
+            "adapter-snapshot-root-items",
+            timeout_ms,
+            payload={"genericKey": str(generic_key or "")},
+        )
+
+    def insert_newly_created_generic_item(
+        self,
+        generic_key: str,
+        baseline_item_ids: list[str],
+        expected_name: str = "",
+        timeout_ms: int = 4000,
+    ) -> dict | None:
+        """Poll for a newly created File > New item, file it into FX.palette_Assets, and insert it."""
+        return self._blocking_request(
+            "timeline.insertProjectItem",
+            "adapter-insert-new-generic",
+            timeout_ms,
+            payload={
+                "genericKey": str(generic_key or ""),
+                "baselineItemIds": list(baseline_item_ids),
+                "expectedName": str(expected_name or ""),
+                "editMode": "INSERT",
+            },
+        )

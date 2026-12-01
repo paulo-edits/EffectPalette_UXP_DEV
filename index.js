@@ -109,6 +109,11 @@ const FIXED_VIDEO_COMPONENT_MATCH_NAMES = new Set([
   "AE.ADBE Opacity", "AE.ADBE Motion", "AE.ADBE Time Remapping", "AE.ADBE Graphic Group",
 ]);
 
+const FIXED_AUDIO_COMPONENT_MATCH_NAMES = new Set([
+  "AE.ADBE Volume", "AE.ADBE Channel Volume", "AE.ADBE Panner",
+  "Internal Audio Volume", "Internal Audio Channel Volume", "Internal Audio Panner",
+]);
+
 // Where Premiere itself puts a video effect applied by hand: the first slot after the fixed ones.
 // Its Effect Controls shows a clip's standard effects in the reverse of chain order, so that slot is
 // the bottom of the list, below the effects already there. Appending at the end of the chain, as this
@@ -1549,10 +1554,12 @@ async function findProjectItemByTreePath(project, treePath) {
 // neither CEP nor UXP has any way to set its color after creation, so a template built once could
 // never be recolored per use.
 const GENERIC_ITEM_TEMPLATES = {
-  adjustment_layer: { configKey: "adjustmentLayer", displayLabel: "Adjustment Layer" },
-  bars_and_tone: { configKey: "barsAndTone", displayLabel: "Bars and Tone" },
-  black_video: { configKey: "blackVideo", displayLabel: "Black Video" },
-  transparent_video: { configKey: "transparentVideo", displayLabel: "Transparent Video" }
+  adjustment_layer: { configKey: "adjustmentLayer", displayLabel: "Adjustment Layer", reusable: true },
+  bars_and_tone: { configKey: "barsAndTone", displayLabel: "Bars and Tone", reusable: true },
+  black_video: { configKey: "blackVideo", displayLabel: "Black Video", reusable: true },
+  transparent_video: { configKey: "transparentVideo", displayLabel: "Transparent Video", reusable: true },
+  color_matte: { configKey: null, displayLabel: "Color Matte", reusable: false },
+  universal_counting_leader: { configKey: null, displayLabel: "Universal Counting Leader", reusable: true }
 };
 
 // Which Timeline track type(s) each generic item actually places a clip on - known statically
@@ -1563,7 +1570,9 @@ const GENERIC_ITEM_MEDIA_KINDS = {
   adjustment_layer: { video: true, audio: false },
   bars_and_tone: { video: true, audio: true },
   black_video: { video: true, audio: false },
-  transparent_video: { video: true, audio: false }
+  transparent_video: { video: true, audio: false },
+  color_matte: { video: true, audio: false },
+  universal_counting_leader: { video: true, audio: true }
 };
 
 async function readBundledTemplateJson(relativePath) {
@@ -2140,6 +2149,65 @@ async function checkTrackAvailability(action) {
   };
 }
 
+async function collectNonFolderItemIds(folderItem, outIds, seenIds, depth) {
+  outIds = outIds || [];
+  seenIds = seenIds || new Set();
+  depth = depth || 0;
+  if (depth > 32) return outIds;
+  let selfId = null;
+  try { selfId = await folderItem.getId(); } catch (error) { selfId = null; }
+  if (selfId !== null) {
+    if (seenIds.has(selfId)) return outIds;
+    seenIds.add(selfId);
+  }
+  const children = await folderItem.getItems();
+  for (const child of Array.isArray(children) ? children : []) {
+    let childFolder = null;
+    try { childFolder = premiere.FolderItem.cast(child); } catch (error) { childFolder = null; }
+    if (childFolder) {
+      await collectNonFolderItemIds(childFolder, outIds, seenIds, depth + 1);
+    } else if (typeof child.getId === "function") {
+      try {
+        const cid = await child.getId();
+        if (cid !== null && cid !== undefined) outIds.push(String(cid));
+      } catch (error) { /* ignore unreadable item */ }
+    }
+  }
+  return outIds;
+}
+
+async function snapshotRootItems(action) {
+  const genericKey = typeof action.payload.genericKey === "string" ? action.payload.genericKey.trim() : "";
+  const project = await premiere.Project.getActiveProject();
+  if (!project) throw new Error("Open a project before creating a generic item.");
+  const sequence = await project.getActiveSequence();
+  if (!sequence) throw new Error("Open a sequence before creating a generic item.");
+  const rootItem = await project.getRootItem();
+  const config = GENERIC_ITEM_TEMPLATES[genericKey] || null;
+  const frameSize = await sequence.getFrameSize();
+  const width = Number(frameSize.width) || 0;
+  const height = Number(frameSize.height) || 0;
+  const expectedName = config && width > 0 && height > 0
+    ? expectedGenericItemName(config.displayLabel, width, height)
+    : (config ? config.displayLabel : "");
+
+  let existingFound = false;
+  if (config && config.reusable && expectedName) {
+    const existing = await findFirstProjectItemRecursive(
+      rootItem,
+      (item) => (item.name || "") === expectedName
+    );
+    existingFound = Boolean(existing);
+  }
+  const itemIds = existingFound ? [] : await collectNonFolderItemIds(rootItem);
+  return {
+    existingFound,
+    expectedName,
+    reusable: Boolean(config && config.reusable),
+    itemIds
+  };
+}
+
 async function insertSelectedProjectItem(action) {
   const editMode = action.payload.editMode === "OVERWRITE" ? "OVERWRITE" : "INSERT";
   const treePath = typeof action.payload.treePath === "string" ? action.payload.treePath.trim() : "";
@@ -2157,6 +2225,7 @@ async function insertSelectedProjectItem(action) {
   if (!sequence) throw new Error("Open a sequence before inserting a Project item.");
 
   const genericKey = typeof action.payload.genericKey === "string" ? action.payload.genericKey.trim() : "";
+  const baselineItemIds = Array.isArray(action.payload.baselineItemIds) ? action.payload.baselineItemIds : null;
   const favorite = action.payload.favorite && typeof action.payload.favorite === "object" ? action.payload.favorite : null;
 
   let projectItem;
@@ -2170,6 +2239,39 @@ async function insertSelectedProjectItem(action) {
     const resolved = await resolveFavoriteProjectItem(project, favorite);
     projectItem = resolved.projectItem;
     favoriteResolution = { favoriteType: favorite.favoriteType || null, imported: resolved.imported };
+  } else if (genericKey && baselineItemIds !== null) {
+    // Native File > New creation path: find the item Premiere just created (not in baselineItemIds),
+    // optionally rename to <DisplayLabel>_<W>x<H>, file into FX.palette_Assets, and insert it.
+    const rootItem = await project.getRootItem();
+    const baselineSet = new Set(baselineItemIds.map((id) => String(id)));
+    const newItem = await findFirstProjectItemRecursive(rootItem, async (item) => {
+      if (!item || typeof item.getId !== "function") return false;
+      let isFolder = false;
+      try { isFolder = Boolean(premiere.FolderItem.cast(item)); } catch (e) { isFolder = false; }
+      if (isFolder) return false;
+      const cid = await item.getId();
+      return cid !== null && cid !== undefined && !baselineSet.has(String(cid));
+    });
+    if (!newItem) {
+      return { found: false, genericKey };
+    }
+    const config = GENERIC_ITEM_TEMPLATES[genericKey] || null;
+    const expectedName = typeof action.payload.expectedName === "string" ? action.payload.expectedName.trim() : "";
+    if (config && config.reusable && expectedName && (newItem.name || "") !== expectedName && typeof newItem.createSetNameAction === "function") {
+      project.lockedAccess(() => {
+        project.executeTransaction((compound) => {
+          compound.addAction(newItem.createSetNameAction(expectedName));
+        }, `FX.palette: Rename ${expectedName}`);
+      });
+    }
+    await ensureBinAndMoveProjectItem(project, newItem, "FX.palette_Assets");
+    projectItem = newItem;
+    genericItemResolution = {
+      genericKey,
+      imported: false,
+      createdNatively: true,
+      expectedName: expectedName || newItem.name || null
+    };
   } else if (genericKey) {
     // Companion-driven "generic item" request (Adjustment Layer, Bars and Tone, ...): find-or-import
     // from the bundled template project rather than resolving an already-existing selection/path.
@@ -2781,6 +2883,227 @@ async function applyImportedEffectPreset(action) {
   };
 }
 
+async function classifySelectedTrackItems(sequence) {
+  const selection = await sequence.getSelection();
+  const selectedItems = selection ? await selection.getTrackItems() : [];
+  const videoMediaTypes = new Set();
+  const videoTrackCount = await sequence.getVideoTrackCount();
+  for (let i = 0; i < videoTrackCount; i += 1) {
+    const track = await sequence.getVideoTrack(i);
+    videoMediaTypes.add(guidToString(await track.getMediaType()));
+  }
+  const audioMediaTypes = new Set();
+  const audioTrackCount = await sequence.getAudioTrackCount();
+  for (let i = 0; i < audioTrackCount; i += 1) {
+    const track = await sequence.getAudioTrack(i);
+    audioMediaTypes.add(guidToString(await track.getMediaType()));
+  }
+  const classified = await Promise.all(
+    (Array.isArray(selectedItems) ? selectedItems : []).map(async (item) => {
+      const mediaType = guidToString(await item.getMediaType());
+      return {
+        item,
+        isVideo: videoMediaTypes.has(mediaType),
+        isAudio: audioMediaTypes.has(mediaType) && !videoMediaTypes.has(mediaType)
+      };
+    })
+  );
+  return classified;
+}
+
+async function removeEffectsFromSelection(action) {
+  const scope = String(action.payload.scope || "all").trim().toLowerCase();
+  if (!["all", "video", "audio"].includes(scope)) {
+    throw new Error(`Unsupported removeEffects scope: ${scope}`);
+  }
+  const effectNameRaw = String(action.payload.effectName || "").trim();
+  const effectNameQuery = effectNameRaw.toLowerCase();
+
+  const project = await premiere.Project.getActiveProject();
+  if (!project) throw new Error("Open a project before removing effects.");
+  const sequence = await project.getActiveSequence();
+  if (!sequence) throw new Error("Open a sequence before removing effects.");
+
+  const classified = await classifySelectedTrackItems(sequence);
+  const targets = classified.filter((entry) => {
+    if (scope === "video") return entry.isVideo;
+    if (scope === "audio") return entry.isAudio;
+    return entry.isVideo || entry.isAudio;
+  });
+  if (targets.length === 0) {
+    throw new Error(
+      scope === "audio"
+        ? "Select at least one audio clip in the Timeline."
+        : "Select at least one clip in the Timeline."
+    );
+  }
+
+  const removals = [];
+  const affectedClips = new Set();
+  for (const entry of targets) {
+    const chain = await entry.item.getComponentChain();
+    const count = await chain.getComponentCount();
+    const fixedSet = entry.isAudio ? FIXED_AUDIO_COMPONENT_MATCH_NAMES : FIXED_VIDEO_COMPONENT_MATCH_NAMES;
+    for (let idx = 0; idx < count; idx += 1) {
+      const component = await chain.getComponentAtIndex(idx);
+      const matchName = String((await component.getMatchName()) || "");
+      if (fixedSet.has(matchName)) continue;
+      const displayName = typeof component.getDisplayName === "function"
+        ? String((await component.getDisplayName()) || "")
+        : "";
+      if (effectNameQuery) {
+        const matchDisp = displayName.toLowerCase().includes(effectNameQuery);
+        const matchInternal = matchName.toLowerCase().includes(effectNameQuery);
+        if (!matchDisp && !matchInternal) continue;
+      }
+      removals.push({ chain, component, name: displayName || matchName });
+      affectedClips.add(entry.item);
+    }
+  }
+
+  if (removals.length === 0) {
+    throw new Error(
+      effectNameRaw
+        ? `No "${effectNameRaw}" effect found on selected clips.`
+        : "No removable effects found on selected clips."
+    );
+  }
+
+  let transactionSucceeded = false;
+  project.lockedAccess(() => {
+    transactionSucceeded = project.executeTransaction((compound) => {
+      removals.forEach(({ chain, component }) => {
+        compound.addAction(chain.createRemoveComponentAction(component));
+      });
+    }, "FX.palette: Remove effects");
+  });
+  if (!transactionSucceeded) {
+    throw new Error("Premiere rejected the effect removal transaction.");
+  }
+  return {
+    removedCount: removals.length,
+    affectedClipCount: affectedClips.size,
+    removedNames: removals.map((r) => r.name),
+    scope,
+    undoable: true
+  };
+}
+
+async function findComponentByMatchName(chain, targetMatchName) {
+  const count = await chain.getComponentCount();
+  for (let idx = 0; idx < count; idx += 1) {
+    const component = await chain.getComponentAtIndex(idx);
+    if ((await component.getMatchName()) === targetMatchName) {
+      return component;
+    }
+  }
+  return null;
+}
+
+async function findComponentParam(component, candidateNames, fallbackIndex) {
+  const paramCount = typeof component.getParamCount === "function" ? await component.getParamCount() : 0;
+  const lowered = candidateNames.map((n) => n.toLowerCase());
+  for (let idx = 0; idx < paramCount; idx += 1) {
+    const param = await component.getParam(idx);
+    const disp = String((param && param.displayName) || "").trim().toLowerCase();
+    if (disp && lowered.includes(disp)) {
+      return param;
+    }
+  }
+  if (typeof fallbackIndex === "number" && fallbackIndex >= 0 && (paramCount === 0 || fallbackIndex < paramCount)) {
+    return component.getParam(fallbackIndex);
+  }
+  return null;
+}
+
+async function setIntrinsicParamOnSelection(action) {
+  const paramKind = String(action.payload.param || "").trim().toLowerCase();
+  const allowed = new Set(["opacity", "scale", "rotation", "reset_motion", "reset_opacity"]);
+  if (!allowed.has(paramKind)) {
+    throw new Error(`Unsupported intrinsic parameter action: ${paramKind}`);
+  }
+  const numericValue = action.payload.value !== undefined && action.payload.value !== null
+    ? Number(action.payload.value)
+    : null;
+  if (["opacity", "scale", "rotation"].includes(paramKind) && (numericValue === null || !Number.isFinite(numericValue))) {
+    throw new Error(`A numeric value is required for ${paramKind}.`);
+  }
+
+  const project = await premiere.Project.getActiveProject();
+  if (!project) throw new Error("Open a project before adjusting clip properties.");
+  const sequence = await project.getActiveSequence();
+  if (!sequence) throw new Error("Open a sequence before adjusting clip properties.");
+
+  const classified = await classifySelectedTrackItems(sequence);
+  const videoClips = classified.filter((entry) => entry.isVideo).map((entry) => entry.item);
+  if (videoClips.length === 0) {
+    throw new Error("Select at least one video clip in the Timeline.");
+  }
+
+  const writes = [];
+  for (const clip of videoClips) {
+    const chain = await clip.getComponentChain();
+    if (paramKind === "opacity" || paramKind === "reset_opacity") {
+      const comp = await findComponentByMatchName(chain, "AE.ADBE Opacity");
+      if (!comp) continue;
+      const p = await findComponentParam(comp, ["Opacity", "Opacidade"], 0);
+      if (!p) continue;
+      const val = paramKind === "reset_opacity" ? 100 : Math.max(0, Math.min(100, numericValue));
+      const kf = await p.createKeyframe(val);
+      writes.push({ param: p, keyframe: kf });
+    } else {
+      const comp = await findComponentByMatchName(chain, "AE.ADBE Motion");
+      if (!comp) continue;
+      if (paramKind === "scale") {
+        const p = await findComponentParam(comp, ["Scale", "Escala"], 1);
+        if (!p) continue;
+        const val = Math.max(0, Math.min(10000, numericValue));
+        const kf = await p.createKeyframe(val);
+        writes.push({ param: p, keyframe: kf });
+      } else if (paramKind === "rotation") {
+        const p = await findComponentParam(comp, ["Rotation", "Rotação", "Rotacao"], 4);
+        if (!p) continue;
+        const kf = await p.createKeyframe(numericValue);
+        writes.push({ param: p, keyframe: kf });
+      } else if (paramKind === "reset_motion") {
+        const scaleP = await findComponentParam(comp, ["Scale", "Escala"], 1);
+        if (scaleP) writes.push({ param: scaleP, keyframe: await scaleP.createKeyframe(100) });
+        const rotP = await findComponentParam(comp, ["Rotation", "Rotação", "Rotacao"], 4);
+        if (rotP) writes.push({ param: rotP, keyframe: await rotP.createKeyframe(0) });
+        if (premiere.PointF) {
+          const posP = await findComponentParam(comp, ["Position", "Posição", "Posicao"], 0);
+          if (posP) writes.push({ param: posP, keyframe: await posP.createKeyframe(new premiere.PointF(0.5, 0.5)) });
+          const ancP = await findComponentParam(comp, ["Anchor Point", "Ponto de ancoragem"], 5);
+          if (ancP) writes.push({ param: ancP, keyframe: await ancP.createKeyframe(new premiere.PointF(0.5, 0.5)) });
+        }
+      }
+    }
+  }
+
+  if (writes.length === 0) {
+    throw new Error("Could not find the target intrinsic property on the selected clips.");
+  }
+
+  let transactionSucceeded = false;
+  project.lockedAccess(() => {
+    transactionSucceeded = project.executeTransaction((compound) => {
+      writes.forEach(({ param, keyframe }) => {
+        compound.addAction(param.createSetValueAction(keyframe, false));
+      });
+    }, `FX.palette: Set ${paramKind}`);
+  });
+  if (!transactionSucceeded) {
+    throw new Error("Premiere rejected the property update transaction.");
+  }
+  return {
+    affectedClipCount: videoClips.length,
+    updatedParameterCount: writes.length,
+    param: paramKind,
+    value: numericValue,
+    undoable: true
+  };
+}
+
 // The transport (stage 5, TECHNICAL_PLAN.md) dispatches through this exact map, so a command
 // received over the network can never do anything the diagnostics panel's own buttons could not
 // already do - it is the same allowlisted, schema-validated action set, just a different caller.
@@ -2800,7 +3123,10 @@ const ACTION_HANDLERS = {
   "timeline.createNest": createNestFromSelection,
   "timeline.organizeNativeNest": organizeNativeNest,
   "timeline.insertProjectItem": insertSelectedProjectItem,
-  "timeline.checkTrackAvailability": checkTrackAvailability
+  "timeline.checkTrackAvailability": checkTrackAvailability,
+  "timeline.removeEffects": removeEffectsFromSelection,
+  "timeline.setIntrinsicParam": setIntrinsicParamOnSelection,
+  "timeline.snapshotRootItems": snapshotRootItems
 };
 
 // UXP Manifest v5 requires at least one entrypoint even for headless plugins. Rather than

@@ -14,6 +14,8 @@ Item {
     signal dismissed()
     signal refreshRequested()
     signal cycleCategory(int step)
+    signal pinToggleRequested()
+    signal quickApplyIndexRequested(int index)
 
     function takeFocus() { input.forceActiveFocus() }
 
@@ -68,6 +70,15 @@ Item {
             } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                     && (event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
                 control.acceptedWithModifiers(event.modifiers)
+                event.accepted = true
+            } else if (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier)
+                    && !(event.modifiers & (Qt.AltModifier | Qt.ShiftModifier))) {
+                control.pinToggleRequested()
+                event.accepted = true
+            } else if ((event.modifiers & Qt.AltModifier)
+                    && !(event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
+                    && event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
+                control.quickApplyIndexRequested(event.key - Qt.Key_1)
                 event.accepted = true
             }
         }

@@ -328,3 +328,119 @@ def configure_kys_file(
         "missing": missing,
         "backup": backup_path,
     }
+
+
+def format_kys_shortcut(shortcut: PremiereCommandShortcut | None) -> str:
+    """Format a PremiereCommandShortcut as human-readable keycaps text (e.g. 'Ctrl+Alt+Shift+P')."""
+    if shortcut is None:
+        return ""
+    parts: list[str] = []
+    if shortcut.ctrl:
+        parts.append("Ctrl")
+    if shortcut.alt:
+        parts.append("Alt")
+    if shortcut.shift:
+        parts.append("Shift")
+    vk = int(shortcut.vk)
+    if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+        key_name = chr(vk)
+    elif 0x70 <= vk <= 0x87:
+        key_name = f"F{vk - 0x6F}"
+    else:
+        key_name = f"0x{vk:02X}"
+    parts.append(key_name)
+    return "+".join(parts)
+
+
+def inspect_kys_profile(
+    kys_file: Path | None,
+    *,
+    commands: tuple[str, ...] = REQUIRED_PREMIERE_COMMANDS,
+    label_names: tuple[str, ...] | list[str] | None = None,
+) -> list[dict]:
+    """Return per-command status rows for the `.kys` Diagnostics Assistant."""
+    bindings = parse_kys_bindings(kys_file) if kys_file is not None and kys_file.exists() else {}
+    rows: list[dict] = []
+    for command in commands:
+        sc = bindings.get(command)
+        if command == "cmd.clip.nestify":
+            friendly = "Nest"
+        elif command == "cmd.edit.labelgroup":
+            friendly = "Select Label Group"
+        elif command == "cmd.sequence.addtracks":
+            friendly = "Add Tracks"
+        elif command.startswith("cmd.edit.label."):
+            idx_text = command.rsplit(".", 1)[-1]
+            try:
+                idx = int(idx_text)
+                friendly = f"Label {idx}: {label_names[idx]}" if label_names and idx < len(label_names) else f"Label {idx}"
+            except ValueError:
+                friendly = command
+        else:
+            friendly = command
+        rows.append({
+            "command": command,
+            "label": friendly,
+            "bound": sc is not None,
+            "shortcutText": format_kys_shortcut(sc),
+        })
+    return rows
+
+
+def list_kys_backups(kys_file: Path | None) -> list[dict]:
+    """List `.fxpalette-*.bak` backups next to `kys_file`, newest first."""
+    if kys_file is None or not kys_file.parent.exists():
+        return []
+    prefix = f"{kys_file.name}.fxpalette-"
+    backups: list[Path] = []
+    try:
+        for candidate in kys_file.parent.iterdir():
+            if candidate.is_file() and candidate.name.startswith(prefix) and candidate.name.endswith(".bak"):
+                backups.append(candidate)
+    except OSError:
+        return []
+    backups.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    result: list[dict] = []
+    for path in backups:
+        try:
+            mtime = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        except OSError:
+            mtime = ""
+        result.append({
+            "path": str(path),
+            "name": path.name,
+            "timestamp": mtime,
+        })
+    return result
+
+
+def restore_kys_backup(kys_file: Path, backup_path: Path) -> dict:
+    """Atomically restore `backup_path` over `kys_file`, keeping a safety copy first."""
+    target = Path(kys_file)
+    source = Path(backup_path)
+    if not source.exists():
+        raise FileNotFoundError(f"Backup file not found: {source}")
+    # Verify backup XML is parseable before touching the live profile.
+    ET.parse(source)
+    safety = ""
+    if target.exists():
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        safety_path = target.with_name(f"{target.name}.fxpalette-pre-restore-{stamp}.bak")
+        shutil.copy2(target, safety_path)
+        safety = str(safety_path)
+    tmp = target.with_name(f"{target.name}.restore.tmp")
+    try:
+        shutil.copy2(source, tmp)
+        tmp.replace(target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {
+        "ok": True,
+        "path": str(target),
+        "restoredFrom": str(source),
+        "safetyBackup": safety,
+    }

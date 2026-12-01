@@ -25,16 +25,20 @@ except ImportError:
     winreg = None
 
 import app_log
+import combos
+import frecency
+import settings_io
 from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
 import premiere_kys
+import premiere_menu
 from premiere_kys import LABEL_COLOR_COUNT, PremiereCommandShortcut, REQUIRED_PREMIERE_COMMANDS
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
 import premiere_names
 import shortcut_keys
-from settings_view_models import (AliasesViewModel, DiagnosticsViewModel, GeneralSettingsViewModel,
-                                  ShortcutsViewModel)
+from settings_view_models import (AliasesViewModel, CombosViewModel, DiagnosticsViewModel,
+                                  GeneralSettingsViewModel, ShortcutsViewModel)
 from shortcut_keys import install_shortcut_capture
 from window_chrome import ChromeMetrics, WindowChrome
 
@@ -174,6 +178,7 @@ APP_ICON_PNG = ASSETS_DIR / "fx_palette.png"
 SETTINGS_FILE = APPDATA / "Adobe" / "CEP" / "extensions" / "EffectPalette" / "settings.json"
 SUPPORTED_LANGUAGES = ("en", "pt")
 DEFAULT_NEST_BIN = "Nested Clips"
+DEFAULT_NEST_PREFIX = "FXN-"
 DEFAULT_PALETTE_SHORTCUT = "Ctrl+Space"
 DEFAULT_QUIT_SHORTCUT = "Ctrl+Q"
 PRFSET_RELOAD_COALESCE_MS = 1200
@@ -294,6 +299,62 @@ def save_core_shortcuts(*, palette_shortcut: str, quit_shortcut: str) -> None:
     else:
         raw["quitShortcut"] = DEFAULT_QUIT_SHORTCUT
     data["app"] = raw
+    _save_settings_data(data)
+
+
+def load_usage_stats() -> dict[str, dict]:
+    return frecency.sanitize_usage_map(_load_settings_data().get("usage", {}))
+
+
+def record_item_usage(effect: dict | None, *, now_ts: float | None = None) -> None:
+    if not effect or not frecency.item_key(effect):
+        return
+    data = _load_settings_data()
+    data["usage"] = frecency.record_usage_in_dict(data.get("usage"), effect, now_ts=now_ts)
+    _save_settings_data(data)
+
+
+def load_pinned_items() -> list[str]:
+    return frecency.sanitize_pins_list(_load_settings_data().get("pins", []))
+
+
+def toggle_pinned_item(effect: dict | None) -> bool:
+    if not effect or not frecency.item_key(effect):
+        return False
+    data = _load_settings_data()
+    updated, is_pinned = frecency.toggle_pin_in_list(data.get("pins"), effect)
+    data["pins"] = updated
+    _save_settings_data(data)
+    return is_pinned
+
+
+def load_nest_preferences() -> dict[str, str]:
+    raw = _load_settings_data().get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    nest_bin = str(raw.get("nestBin") or DEFAULT_NEST_BIN).strip() or DEFAULT_NEST_BIN
+    nest_prefix = str(raw.get("nestPrefix") or DEFAULT_NEST_PREFIX).strip() or DEFAULT_NEST_PREFIX
+    return {"nestBin": nest_bin, "nestPrefix": nest_prefix}
+
+
+def save_nest_preferences(*, nest_bin: str, nest_prefix: str) -> None:
+    data = _load_settings_data()
+    raw = data.get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    raw["nestBin"] = str(nest_bin or DEFAULT_NEST_BIN).strip() or DEFAULT_NEST_BIN
+    raw["nestPrefix"] = str(nest_prefix or DEFAULT_NEST_PREFIX).strip() or DEFAULT_NEST_PREFIX
+    data["app"] = raw
+    _save_settings_data(data)
+
+
+def load_combo_entries() -> list[dict]:
+    return combos.sanitize_combo_entries(_load_settings_data().get("combos", []))
+
+
+def save_combo_entries(entries: list[dict]) -> None:
+    data = _load_settings_data()
+    data["combos"] = combos.sanitize_combo_entries(entries)
     _save_settings_data(data)
 
 
@@ -424,7 +485,10 @@ def set_language(lang: str) -> None:
 def _retranslate_static_items() -> None:
     """Names built with tr() at import time; they have to follow a later switch."""
     for action in TIMELINE_ACTIONS:
-        if action.get("action") == "nest":
+        label_key = action.get("labelKey")
+        if label_key:
+            action["name"] = tr(label_key)
+        elif action.get("action") == "nest":
             action["name"] = tr("timeline_action_nest")
 
 
@@ -605,6 +669,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "type_label": {"en": "Label", "pt": "Label"},
     "type_action": {"en": "Action", "pt": "Ação"},
     "type_favorite": {"en": "Favorite", "pt": "Favorito"},
+    "type_generic_item": {"en": "New Item", "pt": "Novo Item"},
     # Status / apply flow
     "status_requesting_refresh": {"en": "Requesting update from Premiere...", "pt": "Solicitando atualização ao Premiere..."},
     "status_no_response": {"en": "Premiere did not respond", "pt": "Premiere não respondeu"},
@@ -645,6 +710,10 @@ STRINGS: dict[str, dict[str, str]] = {
     "nest_name_hint": {"en": "Empty generates FXN-001, FXN-002...", "pt": "Vazio gera FXN-001, FXN-002..."},
     "nest_cancel": {"en": "Cancel", "pt": "Cancelar"},
     "nest_confirm": {"en": "Create Nest", "pt": "Criar Nest"},
+    "color_matte_dialog_question": {"en": "Create Color Matte", "pt": "Criar Color Matte"},
+    "color_matte_name_label": {"en": "Matte name (optional)", "pt": "Nome do Color Matte (opcional)"},
+    "color_matte_name_hint": {"en": "Empty uses Premiere's default name", "pt": "Vazio usa o nome padrão do Premiere"},
+    "color_matte_confirm": {"en": "Create", "pt": "Criar"},
     "tray_language_pt": {"en": "Portuguese", "pt": "Português"},
     "tray_quit": {"en": "Quit", "pt": "Sair"},
     # Bridge failure labels
@@ -666,6 +735,75 @@ STRINGS: dict[str, dict[str, str]] = {
                                       "pt": "O Premiere aplicou um efeito diferente do pedido; verifique o clipe"},
     "apply_error_catalog_not_ready": {"en": "Still loading the effect catalog from Premiere",
                                       "pt": "Ainda carregando o catálogo de efeitos do Premiere"},
+    # Slash command hints & idle state (Pins / Top 6)
+    "type_command": {"en": "Command", "pt": "Comando"},
+    "idle_badge_pinned": {"en": "Pinned", "pt": "Fixado"},
+    "idle_badge_frequent": {"en": "Frequent", "pt": "Mais usado"},
+    "pin_item_tip": {"en": "Pin to top (Ctrl+P)", "pt": "Fixar no início (Ctrl+P)"},
+    "unpin_item_tip": {"en": "Unpin (Ctrl+P)", "pt": "Desafixar (Ctrl+P)"},
+    "slash_cmd_video": {"en": "Filter video effects", "pt": "Filtrar efeitos de vídeo"},
+    "slash_cmd_audio": {"en": "Filter audio effects", "pt": "Filtrar efeitos de áudio"},
+    "slash_cmd_transitions": {"en": "Filter transitions", "pt": "Filtrar transições"},
+    "slash_cmd_presets": {"en": "Filter presets", "pt": "Filtrar presets"},
+    "slash_cmd_favorites": {"en": "Filter favorites", "pt": "Filtrar favoritos"},
+    "slash_cmd_new_items": {"en": "Filter new items (Adjustment Layer, Color Matte...)", "pt": "Filtrar novos itens (Adjustment Layer, Color Matte...)"},
+    "slash_cmd_project": {"en": "Filter project items", "pt": "Filtrar itens do projeto"},
+    "slash_cmd_labels": {"en": "Apply timeline clip label", "pt": "Aplicar label ao clipe na timeline"},
+    "slash_cmd_all": {"en": "Show all categories", "pt": "Mostrar todas as categorias"},
+    # Timeline quick actions (Phase B)
+    "timeline_action_remove_all": {"en": "Remove all effects", "pt": "Remover todos os efeitos"},
+    "timeline_action_remove_video": {"en": "Remove video effects", "pt": "Remover efeitos de vídeo"},
+    "timeline_action_remove_audio": {"en": "Remove audio effects", "pt": "Remover efeitos de áudio"},
+    "timeline_action_remove_named": {"en": "Remove effect \"{name}\"", "pt": "Remover efeito \"{name}\""},
+    "timeline_action_reset_motion": {"en": "Reset Motion", "pt": "Resetar Motion"},
+    "timeline_action_reset_opacity": {"en": "Reset Opacity (100%)", "pt": "Resetar Opacidade (100%)"},
+    "timeline_action_set_opacity": {"en": "Set Opacity to {value}%", "pt": "Definir Opacidade para {value}%"},
+    "timeline_action_set_scale": {"en": "Set Scale to {value}%", "pt": "Definir Escala para {value}%"},
+    "timeline_action_set_rotation": {"en": "Set Rotation to {value}°", "pt": "Definir Rotação para {value}°"},
+    # Phase C: Nest config, Export/Import, Combos, .kys Assistant
+    "section_combos": {"en": "Combos", "pt": "Combos"},
+    "section_combos_desc": {"en": "Chain multiple actions into a single command or shortcut.",
+                            "pt": "Encadeie várias ações em um único comando ou atalho."},
+    "type_combo": {"en": "Combo", "pt": "Combo"},
+    "combos_add": {"en": "New combo", "pt": "Novo combo"},
+    "combos_empty": {"en": "No combos yet. Create one to chain effects, presets, or labels.",
+                     "pt": "Nenhum combo ainda. Crie um para encadear efeitos, presets ou labels."},
+    "combos_default_name": {"en": "New Combo", "pt": "Novo Combo"},
+    "combos_add_step": {"en": "Add step", "pt": "Adicionar passo"},
+    "combos_picker_title": {"en": "Choose a step to add", "pt": "Escolher um passo para adicionar"},
+    "combos_step_count": {"en": "{count} step(s)", "pt": "{count} passo(s)"},
+    "settings_nest_bin": {"en": "Nest destination bin", "pt": "Pasta destino do Nest"},
+    "settings_nest_bin_hint": {"en": "Project bin where new nests are filed",
+                               "pt": "Pasta do projeto onde novos nests são organizados"},
+    "settings_nest_prefix": {"en": "Nest codename prefix", "pt": "Prefixo do codinome do Nest"},
+    "settings_nest_prefix_hint": {"en": "Used when creating a nest with a blank name (e.g. FXN-001)",
+                                  "pt": "Usado ao criar um nest sem nome (ex.: FXN-001)"},
+    "settings_backup": {"en": "Settings backup", "pt": "Backup de configurações"},
+    "settings_backup_hint": {"en": "Export or import shortcuts, aliases, combos, pins and favorites",
+                             "pt": "Exporte ou importe atalhos, aliases, combos, fixados e favoritos"},
+    "settings_export": {"en": "Export JSON…", "pt": "Exportar JSON…"},
+    "settings_import": {"en": "Import JSON…", "pt": "Importar JSON…"},
+    "settings_exported_ok": {"en": "Settings exported to {path}", "pt": "Configurações exportadas para {path}"},
+    "settings_imported_ok": {"en": "Settings imported and applied.", "pt": "Configurações importadas e aplicadas."},
+    "settings_backup_failed": {"en": "Backup error: {error}", "pt": "Erro no backup: {error}"},
+    "kys_assistant_title": {"en": "Premiere keyboard profile (.kys) assistant",
+                            "pt": "Assistente de perfil de teclado (.kys) do Premiere"},
+    "kys_assistant_summary": {"en": "{bound}/{total} internal commands bound",
+                              "pt": "{bound}/{total} comandos internos vinculados"},
+    "kys_assistant_no_profile": {"en": "No active .kys profile found",
+                                 "pt": "Nenhum perfil .kys ativo encontrado"},
+    "kys_assistant_expand": {"en": "Show 19 commands", "pt": "Ver os 19 comandos"},
+    "kys_assistant_collapse": {"en": "Hide commands", "pt": "Ocultar comandos"},
+    "kys_assistant_configure": {"en": "Configure / Repair", "pt": "Configurar / Reparar"},
+    "kys_assistant_restore": {"en": "Restore latest backup", "pt": "Restaurar último backup"},
+    "kys_assistant_bound": {"en": "Bound", "pt": "Vinculado"},
+    "kys_assistant_missing": {"en": "Missing", "pt": "Ausente"},
+    "kys_restore_ok": {"en": "Backup restored. Reopen Premiere to apply.",
+                       "pt": "Backup restaurado. Reabra o Premiere para aplicar."},
+    "kys_restore_premiere_open": {"en": "Close Premiere before restoring a .kys backup.",
+                                  "pt": "Feche o Premiere antes de restaurar um backup .kys."},
+    "kys_restore_failed": {"en": "Could not restore backup: {error}",
+                           "pt": "Não foi possível restaurar o backup: {error}"},
 }
 
 
@@ -690,6 +828,7 @@ CATEGORY_DISPLAY_LABELS: dict[str, dict[str, str]] = {
     "Presets": {"en": "Presets", "pt": "Presets"},
     "Projeto": {"en": "Project", "pt": "Projeto"},
     "Favoritos": {"en": "Favorites", "pt": "Favoritos"},
+    "Novo": {"en": "New", "pt": "Novo"},
 }
 
 
@@ -700,7 +839,7 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
-APP_VERSION = "0.56.0"  # kept equal to manifest.json by test_app.AppVersionTests
+APP_VERSION = "0.57.0"  # kept equal to manifest.json by test_app.AppVersionTests
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -762,19 +901,67 @@ FALLBACK_EFFECTS = [
 ]
 
 GENERIC_ITEMS = [
-    {"name": "Adjustment Layer", "category": "Favoritos", "type": "generic_item", "genericKey": "adjustment_layer"},
-    {"name": "Bars and Tone", "category": "Favoritos", "type": "generic_item", "genericKey": "bars_and_tone"},
-    {"name": "Black Video", "category": "Favoritos", "type": "generic_item", "genericKey": "black_video"},
-    {"name": "Transparent Video", "category": "Favoritos", "type": "generic_item", "genericKey": "transparent_video"},
+    {"name": "Adjustment Layer", "category": "Novo", "type": "generic_item", "genericKey": "adjustment_layer"},
+    {"name": "Bars and Tone", "category": "Novo", "type": "generic_item", "genericKey": "bars_and_tone"},
+    {"name": "Black Video", "category": "Novo", "type": "generic_item", "genericKey": "black_video"},
+    {"name": "Color Matte", "category": "Novo", "type": "generic_item", "genericKey": "color_matte"},
+    {"name": "Transparent Video", "category": "Novo", "type": "generic_item", "genericKey": "transparent_video"},
+    {"name": "Universal Counting Leader", "category": "Novo", "type": "generic_item", "genericKey": "universal_counting_leader"},
 ]
 
 TIMELINE_ACTIONS = [
     {
         "name": tr("timeline_action_nest"),
+        "labelKey": "timeline_action_nest",
         "searchText": "Nest clips Aninhar clipes",
         "category": "Timeline",
         "type": "timeline_action",
         "action": "nest",
+    },
+    {
+        "name": tr("timeline_action_remove_all"),
+        "labelKey": "timeline_action_remove_all",
+        "searchText": "Remove all effects clear effects Remover todos os efeitos limpar",
+        "category": "Timeline",
+        "type": "timeline_action",
+        "action": "remove_effects",
+        "scope": "all",
+    },
+    {
+        "name": tr("timeline_action_remove_video"),
+        "labelKey": "timeline_action_remove_video",
+        "searchText": "Remove video effects clear video Remover efeitos de video limpar video",
+        "category": "Timeline",
+        "type": "timeline_action",
+        "action": "remove_effects",
+        "scope": "video",
+    },
+    {
+        "name": tr("timeline_action_remove_audio"),
+        "labelKey": "timeline_action_remove_audio",
+        "searchText": "Remove audio effects clear audio Remover efeitos de audio limpar audio",
+        "category": "Timeline",
+        "type": "timeline_action",
+        "action": "remove_effects",
+        "scope": "audio",
+    },
+    {
+        "name": tr("timeline_action_reset_motion"),
+        "labelKey": "timeline_action_reset_motion",
+        "searchText": "Reset Motion Resetar Motion Movimento",
+        "category": "Timeline",
+        "type": "timeline_action",
+        "action": "set_intrinsic_param",
+        "param": "reset_motion",
+    },
+    {
+        "name": tr("timeline_action_reset_opacity"),
+        "labelKey": "timeline_action_reset_opacity",
+        "searchText": "Reset Opacity Resetar Opacidade",
+        "category": "Timeline",
+        "type": "timeline_action",
+        "action": "set_intrinsic_param",
+        "param": "reset_opacity",
     },
 ]
 
@@ -785,6 +972,7 @@ FILTER_PALETTE = {
     "Presets": "#D8C2F3",
     "Projeto": "#B7D7F6",
     "Favoritos": "#F2DA8A",
+    "Novo": "#9EE6D8",
     "Transicoes": "#F3B6CD",
 }
 
@@ -795,7 +983,7 @@ ITEM_TYPE_FILTER_KEYS = {
     "project_item": "Projeto",
     "transition_video": "Transicoes",
     "transition_audio": "Transicoes",
-    "generic_item": "Favoritos",
+    "generic_item": "Novo",
     "favorite_item": "Favoritos",
     "favorite": "Favoritos",
     "timeline_action": "Todos",
@@ -1585,6 +1773,7 @@ SLASH_COMMAND_CATEGORIES: dict[str, str | None] = {
     "proj": "Projeto", "project": "Projeto", "projeto": "Projeto",
     "fav": "Favoritos", "favorite": "Favoritos", "favorites": "Favoritos",
     "favorito": "Favoritos", "favoritos": "Favoritos", "f": "Favoritos",
+    "new": "Novo", "novo": "Novo", "n": "Novo",
     "all": None, "todos": None, "clear": None,
 }
 
@@ -1611,6 +1800,108 @@ def parse_slash_command(query: str) -> tuple[str, str | None, bool]:
 
     remainder = parts[1] if len(parts) > 1 else ""
     return remainder, SLASH_COMMAND_CATEGORIES[word], True
+
+
+SLASH_COMMAND_HINTS_SPEC: tuple[tuple[str, str, str, str], ...] = (
+    ("/v", "/v ", "slash_cmd_video", "Video"),
+    ("/a", "/a ", "slash_cmd_audio", "Audio"),
+    ("/t", "/t ", "slash_cmd_transitions", "Transicoes"),
+    ("/p", "/p ", "slash_cmd_presets", "Presets"),
+    ("/f", "/f ", "slash_cmd_favorites", "Favoritos"),
+    ("/n", "/n ", "slash_cmd_new_items", "Novo"),
+    ("/proj", "/proj ", "slash_cmd_project", "Projeto"),
+    ("/l", "/l ", "slash_cmd_labels", "Todos"),
+    ("/all", "/all ", "slash_cmd_all", "Todos"),
+)
+
+
+def build_slash_command_hints(raw_query: str) -> list[dict]:
+    """Return autocomplete rows when the user types `/` (before entering a space)."""
+    stripped = str(raw_query or "").lstrip()
+    if not stripped.startswith("/") or " " in stripped:
+        return []
+    prefix = stripped.lower()
+    items: list[dict] = []
+    for name, insert_text, desc_key, category in SLASH_COMMAND_HINTS_SPEC:
+        desc = tr(desc_key)
+        if prefix == "/" or name.startswith(prefix) or prefix[1:] in normalize_search_text(desc):
+            items.append({
+                "type": "slash_command",
+                "name": name,
+                "command": insert_text,
+                "description": desc,
+                "category": category,
+            })
+    return items
+
+
+_PARAMETRIC_NUM_RE = re.compile(
+    r"^(op|opacity|opacidade|sc|scale|escala|rot|rotation|rotacao|rotação)\s+(-?\d+(?:[.,]\d+)?)\s*%?°?$",
+    re.IGNORECASE,
+)
+_REMOVE_NAMED_RE = re.compile(r"^(?:rm|remove|remover)\s+(.+)$", re.IGNORECASE)
+
+
+def parse_parametric_command(query: str) -> dict | None:
+    """Parse inline timeline commands like `op 50`, `sc 110`, `rot 90`, `rm Gaussian Blur`."""
+    stripped = str(query or "").strip()
+    if not stripped:
+        return None
+    m = _PARAMETRIC_NUM_RE.match(stripped)
+    if m:
+        verb = m.group(1).lower()
+        raw_num = m.group(2).replace(",", ".")
+        try:
+            value = float(raw_num)
+        except ValueError:
+            return None
+        fmt = str(int(value)) if value.is_integer() else f"{value:g}"
+        if verb in {"op", "opacity", "opacidade"}:
+            clamped = max(0.0, min(100.0, value))
+            fmt = str(int(clamped)) if clamped.is_integer() else f"{clamped:g}"
+            return {
+                "type": "timeline_action",
+                "action": "set_intrinsic_param",
+                "param": "opacity",
+                "value": clamped,
+                "name": tr("timeline_action_set_opacity", value=fmt),
+                "category": "Timeline",
+            }
+        if verb in {"sc", "scale", "escala"}:
+            clamped = max(0.0, min(1000.0, value))
+            fmt = str(int(clamped)) if clamped.is_integer() else f"{clamped:g}"
+            return {
+                "type": "timeline_action",
+                "action": "set_intrinsic_param",
+                "param": "scale",
+                "value": clamped,
+                "name": tr("timeline_action_set_scale", value=fmt),
+                "category": "Timeline",
+            }
+        if verb in {"rot", "rotation", "rotacao", "rotação"}:
+            clamped = max(-3600.0, min(3600.0, value))
+            fmt = str(int(clamped)) if clamped.is_integer() else f"{clamped:g}"
+            return {
+                "type": "timeline_action",
+                "action": "set_intrinsic_param",
+                "param": "rotation",
+                "value": clamped,
+                "name": tr("timeline_action_set_rotation", value=fmt),
+                "category": "Timeline",
+            }
+    rm_match = _REMOVE_NAMED_RE.match(stripped)
+    if rm_match:
+        target = rm_match.group(1).strip()
+        if len(target) >= 2 and target.lower() not in {"all", "todos", "video", "vídeo", "audio", "áudio"}:
+            return {
+                "type": "timeline_action",
+                "action": "remove_effects",
+                "scope": "all",
+                "effectName": target,
+                "name": tr("timeline_action_remove_named", name=target),
+                "category": "Timeline",
+            }
+    return None
 
 
 LABEL_COMMAND_WORDS = {"l", "label", "labels", "lbl", "etiqueta", "etiquetas", "rotulo", "rotulos"}
@@ -1918,7 +2209,8 @@ class EffectsLoader:
 
         generic_items = tuple(dict(item) for item in GENERIC_ITEMS)
         timeline_actions = tuple(dict(item) for item in TIMELINE_ACTIONS)
-        all_items = effects + presets + project_items + favorite_items + generic_items + timeline_actions
+        combo_items = tuple(combos.combo_to_catalog_item(c) for c in load_combo_entries())
+        all_items = effects + presets + project_items + favorite_items + generic_items + timeline_actions + combo_items
         indexed_items, exact_name_map, prefix_map, token_prefix_map, trigram_map = self._build_indexes(all_items)
 
         return LoaderSnapshot(
@@ -2171,6 +2463,32 @@ class EffectsLoader:
                     record(idx, 800.0, ranges)
                     break
 
+        # Tier 3.5 — multi-token out-of-order match (750–760)
+        query_tokens = tokenize_search_text(normalized_query)
+        if len(query_tokens) >= 2:
+            for idx in range(len(snapshot.indexed_items)):
+                if idx in score_map or not is_allowed(idx):
+                    continue
+                item = snapshot.indexed_items[idx]
+                cat_norm = ""
+                matched_all = True
+                all_in_name = True
+                token_ranges: list[tuple[int, int]] = []
+                for qtok in query_tokens:
+                    pos = item.normalized_name.find(qtok)
+                    if pos >= 0:
+                        token_ranges.append((pos, pos + len(qtok)))
+                        continue
+                    all_in_name = False
+                    if not cat_norm:
+                        cat_norm = normalize_search_text(str(item.payload.get("category") or ""))
+                    if qtok not in cat_norm:
+                        matched_all = False
+                        break
+                if matched_all:
+                    token_ranges.sort()
+                    record(idx, 760.0 if all_in_name else 750.0, tuple(token_ranges))
+
         # Tier 4 — substring / trigram (700)
         if len(normalized_query) >= 3:
             trigram_groups = []
@@ -2208,9 +2526,12 @@ class EffectsLoader:
                     ranges = ()
                 record(idx, raw_score * (699.0 / 100.0), ranges)
 
+        usage_stats = load_usage_stats()
+
         def sort_key(idx: int):
             item = snapshot.indexed_items[idx]
-            return (-score_map[idx][0], len(item.normalized_name), item.load_order)
+            bonus = frecency.frecency_bonus(frecency.item_key(item.payload), usage_stats)
+            return (-(score_map[idx][0] + bonus), len(item.normalized_name), item.load_order)
 
         ranked_ids = sorted(score_map.keys(), key=sort_key)
         visible_ids = ranked_ids[:limit]
@@ -2764,14 +3085,15 @@ CATEGORY_TYPE_FILTERS = {
     "Transicoes": {"transition_video", "transition_audio"},
     "Presets": {"preset"},
     "Projeto": {"project_item"},
-    "Favoritos": {"generic_item", "favorite_item"},
+    "Favoritos": {"favorite_item"},
+    "Novo": {"generic_item"},
 }
 
 
 # Result-row presentation model, shared by every place that renders a palette row.
 def build_result_row_model(effect: dict) -> ResultRowModel:
     item_type = effect.get("type", "video")
-    is_favorite = item_type in {"generic_item", "favorite_item"}
+    is_favorite = item_type == "favorite_item"
     # icon_kind names the row icon ResultRow.qml draws: fx, audio, transition, preset,
     # project, favorite, layers or label.
     if item_type == "preset":
@@ -2798,6 +3120,18 @@ def build_result_row_model(effect: dict) -> ResultRowModel:
         type_label = tr("type_action")
         icon_kind = "layers"
         subtitle = effect.get("category", "Timeline")
+    elif item_type == "combo":
+        type_label = tr("type_combo")
+        icon_kind = "layers"
+        subtitle = effect.get("category", "Combo")
+    elif item_type == "slash_command":
+        type_label = tr("type_command")
+        icon_kind = "layers"
+        subtitle = effect.get("description", "")
+    elif item_type == "generic_item":
+        type_label = tr("type_generic_item")
+        icon_kind = "layers"
+        subtitle = effect.get("category", "Novo")
     elif is_favorite:
         type_label = tr("type_favorite")
         icon_kind = "favorite"
@@ -2808,8 +3142,17 @@ def build_result_row_model(effect: dict) -> ResultRowModel:
         subtitle = effect.get("category", "Effects")
     # Internal category keys ("Favoritos", "Transicoes"...) are shown translated, also
     # inside a path ("Transicoes > Video"); real Premiere names pass through unchanged.
-    if subtitle:
+    if subtitle and item_type != "slash_command":
         subtitle = " > ".join(tr_category(part) for part in subtitle.split(" > "))
+    idle_kind = effect.get("_idleKind")
+    if idle_kind == "pinned":
+        prefix = tr("idle_badge_pinned")
+        subtitle = f"{prefix} · {subtitle}" if subtitle else prefix
+    elif idle_kind == "frequent":
+        prefix = tr("idle_badge_frequent")
+        subtitle = f"{prefix} · {subtitle}" if subtitle else prefix
+    key = frecency.item_key(effect)
+    is_pinned = bool(key and key in load_pinned_items())
     return ResultRowModel(
         payload=effect,
         title=effect.get("name", ""),
@@ -2819,6 +3162,7 @@ def build_result_row_model(effect: dict) -> ResultRowModel:
         is_favorite=is_favorite,
         accent_kind=filter_key_for_item_type(item_type),
         accent_color=effect.get("labelColor") if item_type == "label_color" else None,
+        is_pinned=is_pinned,
     )
 
 
@@ -2919,6 +3263,24 @@ class AppQueryServices:
 
     def parse_slash_command(self, query: str):
         return parse_slash_command(query)
+
+    def build_slash_command_hints(self, raw_query: str) -> list[dict]:
+        return build_slash_command_hints(raw_query)
+
+    def parse_parametric_command(self, query: str) -> dict | None:
+        return parse_parametric_command(query)
+
+    def build_idle_items(self, type_filters=None) -> list[dict]:
+        catalog = [item.payload for item in self.loader.snapshot.indexed_items]
+        return frecency.build_idle_items(
+            catalog,
+            pins=load_pinned_items(),
+            usage=load_usage_stats(),
+            type_filters=type_filters,
+        )
+
+    def toggle_pin(self, payload: dict) -> bool:
+        return toggle_pinned_item(payload)
 
     def search(self, query: str, type_filters=None):
         return self.loader.search(query, type_filters=type_filters)
@@ -3164,6 +3526,145 @@ class AppSettingsServices:
     def translate(self, key: str, **kwargs) -> str:
         return tr(key, **kwargs)
 
+    # --- Nest config --------------------------------------------------------------------
+
+    def load_nest_preferences(self) -> dict[str, str]:
+        return load_nest_preferences()
+
+    def save_nest_preferences(self, *, nest_bin: str, nest_prefix: str) -> None:
+        save_nest_preferences(nest_bin=nest_bin, nest_prefix=nest_prefix)
+
+    # --- Settings backup (Export / Import JSON) -----------------------------------------
+
+    def export_settings_dialog(self) -> tuple[bool, str]:
+        path_str, _ = QtWidgets.QFileDialog.getSaveFileName(
+            None,
+            tr("settings_export"),
+            str(Path.home() / "fxpalette-settings.json"),
+            "JSON (*.json);;All files (*.*)",
+        )
+        if not path_str:
+            return False, ""
+        try:
+            settings_io.export_settings_bundle(
+                Path(path_str),
+                settings_data=_load_settings_data(),
+                custom_favorites=load_custom_favorites(),
+            )
+            return True, tr("settings_exported_ok", path=Path(path_str).name)
+        except Exception as exc:
+            app_log.log_exception("Settings export failed", exc)
+            return False, tr("settings_backup_failed", error=str(exc))
+
+    def import_settings_dialog(self) -> tuple[bool, str]:
+        path_str, _ = QtWidgets.QFileDialog.getOpenFileName(
+            None,
+            tr("settings_import"),
+            str(Path.home()),
+            "JSON (*.json);;All files (*.*)",
+        )
+        if not path_str:
+            return False, ""
+        try:
+            imported_settings, imported_favorites = settings_io.parse_settings_bundle(Path(path_str))
+            settings_io.backup_file_before_import(SETTINGS_FILE)
+            merged = _load_settings_data()
+            merged.update(imported_settings)
+            _save_settings_data(merged)
+            if imported_favorites:
+                save_custom_favorites(imported_favorites)
+            if "language" in imported_settings:
+                apply_language(imported_settings["language"])
+                self.palette.on_language_changed()
+            listener = getattr(self.palette, "hotkey_listener", None)
+            if listener is not None:
+                listener.reload()
+            self.palette.loader.request_refresh(
+                self.palette.root, self.palette._on_loader_snapshot_ready, force=True
+            )
+            if getattr(self.palette, "combos_settings", None) is not None:
+                self.palette.combos_settings.refresh()
+            return True, tr("settings_imported_ok")
+        except Exception as exc:
+            app_log.log_exception("Settings import failed", exc)
+            return False, tr("settings_backup_failed", error=str(exc))
+
+    # --- Combos -------------------------------------------------------------------------
+
+    def combo_entries(self) -> list[dict]:
+        return load_combo_entries()
+
+    def save_combo_entries(self, entries: list[dict]) -> None:
+        save_combo_entries(entries)
+        self.palette.loader.request_refresh(
+            self.palette.root, self.palette._on_loader_snapshot_ready, force=True
+        )
+
+    def combo_step_targets(self) -> list[dict]:
+        kind_by_type = {
+            "video": "video_effects",
+            "audio": "audio_effects",
+            "transition_video": "transitions",
+            "preset": "presets",
+            "generic_item": "favorites",
+            "favorite_item": "favorites",
+            "timeline_action": "actions",
+            "label_color": "labels",
+            "label_group_action": "labels",
+        }
+        targets: list[dict] = []
+        for label in load_premiere_label_preferences():
+            targets.append({
+                "name": str(label["name"]),
+                "category": "Labels",
+                "kind": "labels",
+                "payload": dict(label),
+            })
+        for item in self.palette.loader.snapshot.all_items:
+            item_type = str(item.get("type") or "")
+            if item_type in {"combo", "project_item", "slash_command"}:
+                continue
+            if item_type == "timeline_action" and item.get("action") == "nest":
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            targets.append({
+                "name": name,
+                "category": str(item.get("category") or item_type),
+                "kind": kind_by_type.get(item_type, "actions"),
+                "payload": dict(item),
+            })
+        targets.sort(key=lambda t: (normalize_search_text(t["category"]), normalize_search_text(t["name"])))
+        return targets
+
+    # --- .kys Assistant -----------------------------------------------------------------
+
+    def kys_assistant_state(self) -> dict:
+        kys_file = find_premiere_kys_file()
+        label_names = [str(item.get("name") or "") for item in load_premiere_label_preferences()]
+        commands = premiere_kys.inspect_kys_profile(kys_file, label_names=label_names)
+        backups = premiere_kys.list_kys_backups(kys_file)
+        return {
+            "profilePath": str(kys_file) if kys_file is not None else "",
+            "commands": commands,
+            "backups": backups,
+        }
+
+    def restore_kys_backup(self, backup_path: str) -> str:
+        kys_file = find_premiere_kys_file()
+        if kys_file is None:
+            return tr("diag_bindings_no_profile")
+        if premiere_is_running():
+            return tr("kys_restore_premiere_open")
+        try:
+            premiere_kys.restore_kys_backup(kys_file, Path(backup_path))
+            invalidate_label_preferences_cache()
+            return tr("kys_restore_ok")
+        except Exception as exc:
+            app_log.log_exception("Premiere .kys restore failed", exc)
+            return tr("kys_restore_failed", error=str(exc))
+
 
 class QtEffectPalette:
     CATEGORY_TYPE_FILTERS = CATEGORY_TYPE_FILTERS
@@ -3200,6 +3701,9 @@ class QtEffectPalette:
         self._apply_started_at = None
         self._partial_notice = ""  # what a preset left out, said through the tray once the palette closes
         self._pending_nest_effect = None
+        self._combo_queue: list[dict] = []
+        self._combo_name = ""
+        self._combo_total = 0
         self._exiting = False
         self.app_window = None
         self._app_window_chrome = None
@@ -3210,6 +3714,7 @@ class QtEffectPalette:
         # Built on the window's first open: it reads every catalog and Premiere's keyboard profile.
         self.shortcuts_settings = None
         self.aliases_settings = None
+        self.combos_settings = None
         self.diagnostics_settings = None
         self._start_file_watcher()
 
@@ -3229,6 +3734,7 @@ class QtEffectPalette:
 
         self.window.applyRequested.connect(self._apply_selected)
         self.window.applyWithPlacementRequested.connect(self._apply_selected_with_placement)
+        self.window.quickApplyIndexRequested.connect(self._apply_at_index)
         self.window.dismissed.connect(self.hide)
         self.window.refreshRequested.connect(self._manual_refresh)
         self.window.nestConfirmed.connect(self._confirm_nest_options)
@@ -3298,6 +3804,10 @@ class QtEffectPalette:
         self.apply_controller.complete(status)
 
         if self.apply_controller.state == "success":
+            record_item_usage(effect)
+            if self._combo_queue:
+                self._advance_combo_queue()
+                return
             skipped = self._skipped_preset_parameters()
             cut = self._animation_cut_at_clip_end()
             suffix = ""
@@ -3327,6 +3837,9 @@ class QtEffectPalette:
 
         reader = getattr(self.execution_adapter, "last_error_message", None)
         message = reader(self.apply_controller.command_timestamp) if callable(reader) else None
+        self._combo_queue.clear()
+        self._combo_name = ""
+        self._combo_total = 0
         failure = format_apply_failure(status, message)
         self.view_model.set_status_override(failure)
         self._notify_if_closed(f"{effect_name}: {failure}" if effect_name else failure)
@@ -3492,6 +4005,10 @@ class QtEffectPalette:
 
             def finish():
                 if result is not None and result.ok:
+                    record_item_usage(effect)
+                    if self._combo_queue:
+                        self._advance_combo_queue()
+                        return
                     self._set_apply_busy(False)
                     done_msg = tr("status_applied", name=preset_name)
                     self.view_model.set_status_override(done_msg)
@@ -3548,6 +4065,270 @@ class QtEffectPalette:
         self.root.after(APPLY_STATUS_POLL_MS, poll)
 
     def _dispatch_apply(self, effect: dict):
+        if (
+            effect.get("type") == "generic_item"
+            and IS_WINDOWS
+            and not effect.get("_skipNativeGeneric")
+            and self.window_controller is not None
+            and self.window_controller.previous_handle
+            and hasattr(self.execution_adapter, "snapshot_root_items")
+        ):
+            if self._try_native_generic_item_create(effect, self.window_controller.previous_handle):
+                return
+        self._dispatch_apply_uxp(effect)
+
+    def _try_native_generic_item_create(self, effect: dict, premiere_hwnd: int) -> bool:
+        """Create a generic item natively via Premiere's File > New WM_COMMAND (exact sequence res/FPS).
+
+        Reuses an already-existing item via UXP in ~30 ms without any dialog; only triggers
+        WM_COMMAND on first creation (and always for Color Matte so the user can pick a color).
+        Returns False to fall back transparently to the bundled template_project.prproj path.
+        """
+        generic_key = str(effect.get("genericKey") or "").strip()
+        if not generic_key:
+            return False
+        adapter = self.execution_adapter
+        try:
+            snap = adapter.snapshot_root_items(generic_key)
+        except Exception:
+            snap = None
+        if snap is None:
+            return False
+        if snap.get("existingFound"):
+            # Already in FX.palette_Assets at the active sequence's resolution -> instant UXP reuse.
+            return False
+
+        cmd_id, _label = premiere_menu.find_file_new_command_id(premiere_hwnd, generic_key)
+        if cmd_id is None:
+            return False
+
+        baseline_ids = list(snap.get("itemIds") or [])
+        expected_name = str(snap.get("expectedName") or "")
+        item_name = str(effect.get("name") or generic_key)
+
+        if self.is_open:
+            # Skip the delayed _restore_previous_focus() when QML's playClose() finishes,
+            # otherwise it steals focus away from Premiere's newly opened File > New dialog.
+            self._skip_next_restore_focus = True
+            self.hide()
+            try:
+                self.window.hide()
+                self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            except Exception:
+                pass
+
+        activate_window_handle_native(premiere_hwnd)
+
+        def is_hwnd_visible(hwnd: int | None) -> bool:
+            if not hwnd or not IS_WINDOWS or USER32 is None:
+                return False
+            try:
+                return bool(USER32.IsWindowVisible(wintypes.HWND(int(hwnd))))
+            except Exception:
+                return False
+
+        def wait_for_dialog(exclude_hwnds: set[int], timeout_s: float) -> int | None:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                fg = foreground_window_handle_native()
+                if fg and fg not in exclude_hwnds and is_hwnd_visible(fg) and window_is_premiere(fg):
+                    return fg
+                time.sleep(0.03)
+            return None
+
+        def send_native_enter_key(hold_s: float = 0.04) -> bool:
+            if not IS_WINDOWS or USER32 is None:
+                return False
+            # Wait briefly if the user's physical Enter key from the palette is still held down.
+            release_deadline = time.monotonic() + 0.25
+            while time.monotonic() < release_deadline:
+                try:
+                    if not (USER32.GetAsyncKeyState(0x0D) & 0x8000):
+                        break
+                except Exception:
+                    break
+                time.sleep(0.02)
+
+            class _KEYBDINPUT(ctypes.Structure):
+                _fields_ = [
+                    ("wVk", wintypes.WORD),
+                    ("wScan", wintypes.WORD),
+                    ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+
+            class _MOUSEINPUT(ctypes.Structure):
+                _fields_ = [
+                    ("dx", wintypes.LONG),
+                    ("dy", wintypes.LONG),
+                    ("mouseData", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+
+            class _HARDWAREINPUT(ctypes.Structure):
+                _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+            class _INPUTUNION(ctypes.Union):
+                _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+            class _INPUT(ctypes.Structure):
+                _anonymous_ = ("union",)
+                _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
+
+            try:
+                scan = int(USER32.MapVirtualKeyW(0x0D, 0)) & 0xFFFF
+                down = _INPUT()
+                down.type = 1
+                down.ki = _KEYBDINPUT(0x0D, scan, 0, 0, 0)
+                up = _INPUT()
+                up.type = 1
+                up.ki = _KEYBDINPUT(0x0D, scan, 0x0002, 0, 0)
+                r1 = int(USER32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT)))
+                time.sleep(hold_s)
+                r2 = int(USER32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT)))
+                return r1 == 1 and r2 == 1
+            except Exception:
+                return send_native_shortcut(PremiereCommandShortcut(vk=0x0D))
+
+        def wait_until_dialog_closes(dialog_hwnd: int | None, timeout_s: float) -> None:
+            if not dialog_hwnd:
+                return
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                fg = foreground_window_handle_native()
+                if fg != dialog_hwnd and not is_hwnd_visible(dialog_hwnd):
+                    return
+                if fg != dialog_hwnd and fg == premiere_hwnd:
+                    return
+                time.sleep(0.08)
+
+        def confirm_dialog(dialog_hwnd: int | None, retries: int = 4) -> int | None:
+            if not dialog_hwnd:
+                return None
+            # Give Premiere's visible #32770 / DroverLord dialog time to finish focusing OK.
+            time.sleep(0.25)
+            active_dlg = dialog_hwnd
+            fg_after_wait = foreground_window_handle_native()
+            if fg_after_wait and fg_after_wait != premiere_hwnd and is_hwnd_visible(fg_after_wait) and window_is_premiere(fg_after_wait):
+                active_dlg = fg_after_wait
+            elif fg_after_wait == premiere_hwnd and not is_hwnd_visible(active_dlg):
+                return active_dlg
+
+            for attempt in range(retries):
+                fg_now = foreground_window_handle_native()
+                if fg_now == premiere_hwnd and not is_hwnd_visible(active_dlg):
+                    return active_dlg
+                if fg_now and fg_now != premiere_hwnd and fg_now != active_dlg and is_hwnd_visible(fg_now) and window_is_premiere(fg_now):
+                    if attempt > 0:
+                        return active_dlg
+                    active_dlg = fg_now
+                send_native_enter_key(0.04)
+                wait_end = time.monotonic() + 0.30
+                while time.monotonic() < wait_end:
+                    fg_check = foreground_window_handle_native()
+                    if fg_check != active_dlg or not is_hwnd_visible(active_dlg):
+                        return active_dlg
+                    time.sleep(0.04)
+            return active_dlg
+
+        def trigger_and_confirm_worker() -> None:
+            try:
+                time.sleep(0.08)
+                initial_fg = foreground_window_handle_native()
+                exclude = {premiere_hwnd}
+                if initial_fg:
+                    exclude.add(initial_fg)
+                ok, _ = premiere_menu.trigger_file_new_generic_item(premiere_hwnd, generic_key)
+                if not ok:
+                    self.root.post(lambda: self._dispatch_apply_uxp(dict(effect, _skipNativeGeneric=True)))
+                    return
+
+                dlg1 = wait_for_dialog(exclude, 3.0)
+                if generic_key == "bars_and_tone":
+                    # Bars and Tone has rich format/audio options; let the user configure and click OK.
+                    wait_until_dialog_closes(dlg1, 60.0)
+                elif generic_key == "color_matte":
+                    # 1) Auto-confirm Video Settings, 2) let user pick color, 3) auto-confirm Choose Name.
+                    closed1 = confirm_dialog(dlg1)
+                    exclude_picker = set(exclude)
+                    for h in (dlg1, closed1):
+                        if h:
+                            exclude_picker.add(h)
+                    picker = wait_for_dialog(exclude_picker, 3.0)
+                    wait_until_dialog_closes(picker, 60.0)
+                    exclude_name = set(exclude_picker)
+                    if picker:
+                        exclude_name.add(picker)
+                    name_dlg = wait_for_dialog(exclude_name, 1.5)
+                    if name_dlg:
+                        custom_matte_name = str(effect.get("colorMatteName") or "").strip()
+                        if custom_matte_name:
+                            time.sleep(0.25)
+                            fill_and_confirm_native_nest_dialog(custom_matte_name, type_name=True)
+                            time.sleep(0.20)
+                            if foreground_window_handle_native() == name_dlg and is_hwnd_visible(name_dlg):
+                                confirm_dialog(name_dlg)
+                        else:
+                            confirm_dialog(name_dlg)
+                elif generic_key == "universal_counting_leader":
+                    # 1) Auto-confirm Video Settings, 2) let user adjust Leader Setup and click OK.
+                    closed1 = confirm_dialog(dlg1)
+                    exclude_setup = set(exclude)
+                    for h in (dlg1, closed1):
+                        if h:
+                            exclude_setup.add(h)
+                    setup_dlg = wait_for_dialog(exclude_setup, 2.5)
+                    wait_until_dialog_closes(setup_dlg, 60.0)
+                else:
+                    # adjustment_layer, black_video, transparent_video -> single Video Settings dialog.
+                    confirm_dialog(dlg1)
+            except Exception as exc:
+                app_log.log_exception("Native File > New trigger failed", exc)
+                self.root.post(lambda: self._dispatch_apply_uxp(dict(effect, _skipNativeGeneric=True)))
+                return
+
+            self.root.post(start_polling_new_item)
+
+        poll_state = {"deadline": 0.0}
+
+        def start_polling_new_item() -> None:
+            poll_state["deadline"] = time.monotonic() + 6.0
+            poll_step()
+
+        def poll_step() -> None:
+            if not self.apply_controller.busy:
+                return
+            try:
+                res = adapter.insert_newly_created_generic_item(
+                    generic_key, baseline_ids, expected_name, timeout_ms=4000
+                )
+            except Exception:
+                res = None
+            if isinstance(res, dict) and res.get("found") is not False:
+                record_item_usage(effect)
+                if self._combo_queue:
+                    self._advance_combo_queue()
+                    return
+                self._set_apply_busy(False)
+                done_msg = tr("status_applied", name=item_name)
+                self.view_model.set_status_override(done_msg)
+                self._notify_if_closed(done_msg)
+                return
+            if time.monotonic() >= poll_state["deadline"]:
+                self._set_apply_busy(False)
+                msg = tr("status_no_response")
+                self.view_model.set_status_override(msg)
+                self._notify_if_closed(f"{item_name}: {msg}")
+                return
+            self.root.after(300, poll_step)
+
+        threading.Thread(target=trigger_and_confirm_worker, daemon=True).start()
+        return True
+
+    def _dispatch_apply_uxp(self, effect: dict):
         try:
             command_timestamp = execute_effect_through_adapter(self, effect)
         except Exception as exc:
@@ -3568,6 +4349,15 @@ class QtEffectPalette:
         self._pending_nest_effect = effect
         self.window.openNestPanel()
 
+    def _show_color_matte_options(self, effect: dict) -> None:
+        self._pending_nest_effect = effect
+        self.window.openPromptPanel(
+            "color_matte_dialog_question",
+            "color_matte_name_label",
+            "color_matte_name_hint",
+            "color_matte_confirm",
+        )
+
     def _close_nest_options(self, *, restore: bool) -> None:
         self.window.closeNestPanel()
         self._pending_nest_effect = None
@@ -3583,6 +4373,13 @@ class QtEffectPalette:
         self._close_nest_options(restore=False)
         if not effect:
             return
+        if effect.get("type") == "generic_item" and effect.get("genericKey") == "color_matte":
+            updated = dict(effect)
+            updated["colorMatteName"] = (nest_name or "").strip()
+            updated["_colorMattePrompted"] = True
+            self._begin_apply(updated)
+            return
+        nest_prefs = load_nest_preferences()
         effect = dict(effect)
         effect.update({
             # Premiere's own Nest (the profile's cmd.clip.nestify keystroke) unless the selection
@@ -3590,7 +4387,8 @@ class QtEffectPalette:
             # the widget palette took and custom shortcuts still take.
             "nestMode": resolve_nest_mode("auto", self.execution_adapter),
             "nestName": (nest_name or "").strip(),
-            "nestBin": DEFAULT_NEST_BIN,
+            "nestBin": nest_prefs["nestBin"],
+            "nestPrefix": nest_prefs["nestPrefix"],
         })
         if self._execute_timeline_action(effect):
             return
@@ -3616,12 +4414,17 @@ class QtEffectPalette:
             return True
 
         adapter = self.execution_adapter
+        nest_prefs = load_nest_preferences()
+        nest_prefix = str(effect.get("nestPrefix") or nest_prefs["nestPrefix"]).strip() or DEFAULT_NEST_PREFIX
         nest_name = str(effect.get("nestName", "")).strip()
         if not nest_name and hasattr(adapter, "next_nest_codename"):
             # Blank name = CEP's FXN-NNN codename, typed into Premiere's own dialog, exactly like
             # the API path resolves it before timeline.createNest.
-            nest_name = adapter.next_nest_codename() or ""
-        bin_name = str(effect.get("nestBin") or DEFAULT_NEST_BIN)
+            try:
+                nest_name = adapter.next_nest_codename(prefix=nest_prefix) or ""
+            except TypeError:
+                nest_name = adapter.next_nest_codename() or ""
+        bin_name = str(effect.get("nestBin") or nest_prefs["nestBin"] or DEFAULT_NEST_BIN)
         baseline_guids = adapter.snapshot_sequence_guids() if hasattr(adapter, "snapshot_sequence_guids") else None
 
         self.hide()
@@ -3669,6 +4472,7 @@ class QtEffectPalette:
             return True
 
         self.hide()
+        record_item_usage(effect)
 
         def focus_then_send():
             activate_window_handle_native(premiere_hwnd)
@@ -3682,14 +4486,36 @@ class QtEffectPalette:
     def _apply_selected_with_placement(self, placement: str):
         self._apply_selected(transition_placement=placement)
 
+    def _apply_at_index(self, index: int):
+        if 0 <= index < self.view_model.results.rowCount():
+            self.view_model.set_selected_index(index)
+            self._apply_selected()
+
     def _apply_selected(self, transition_placement: str | None = None):
         if self.apply_controller.state in {"busy", "success"}:
             return
         effect = self._selected_payload()
         if not effect:
             return
+        if effect.get("type") == "slash_command":
+            insert_text = str(effect.get("command") or "")
+            if insert_text:
+                self.window.setProperty("searchText", insert_text)
+                self.window.focusSearch()
+            return
+        if effect.get("type") == "combo":
+            self._begin_combo_apply(effect)
+            return
         if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
             self._show_nest_options(effect)
+            return
+        if (
+            effect.get("type") == "generic_item"
+            and effect.get("genericKey") == "color_matte"
+            and self.is_open
+            and not effect.get("_colorMattePrompted")
+        ):
+            self._show_color_matte_options(effect)
             return
         if self._execute_label_action(effect):
             return
@@ -3699,6 +4525,36 @@ class QtEffectPalette:
         ):
             effect = dict(effect, transitionPlacement=transition_placement)
         self._begin_apply(effect)
+
+    def _begin_combo_apply(self, combo: dict) -> None:
+        steps = [dict(s) for s in (combo.get("steps") or []) if isinstance(s, dict)]
+        if not steps:
+            return
+        record_item_usage(combo)
+        self._combo_name = str(combo.get("name") or "Combo")
+        self._combo_total = len(steps)
+        self._combo_queue = steps
+        self._advance_combo_queue()
+
+    def _advance_combo_queue(self) -> None:
+        if not self._combo_queue:
+            done_name = self._combo_name
+            self._combo_name = ""
+            self._combo_total = 0
+            self._set_apply_busy(False)
+            done_msg = tr("status_applied", name=done_name)
+            self.view_model.set_status_override(done_msg)
+            self._apply_close_job = self.root.after(APPLY_SUCCESS_CLOSE_DELAY_MS, self._finish_successful_apply)
+            return
+        step_index = self._combo_total - len(self._combo_queue) + 1
+        step = self._combo_queue.pop(0)
+        self.view_model.set_status_override(f"{self._combo_name} ({step_index}/{self._combo_total})…")
+        if step.get("type") in {"label_color", "label_group_action"}:
+            self._execute_label_action(step)
+            self.root.after(220, self._advance_combo_queue)
+            return
+        self.apply_controller.reset()
+        self._begin_apply(step)
 
     def on_language_changed(self):
         """The tray switched language: retranslate the palette without a restart."""
@@ -3714,6 +4570,8 @@ class QtEffectPalette:
             self.shortcuts_settings.refresh()
         if getattr(self, "aliases_settings", None) is not None:
             self.aliases_settings.refresh_targets()
+        if getattr(self, "combos_settings", None) is not None:
+            self.combos_settings.refresh_targets()
         if getattr(self, "diagnostics_settings", None) is not None:
             self.diagnostics_settings.refresh()
 
@@ -3911,6 +4769,9 @@ class QtEffectPalette:
         if self.is_open:
             return
         self.window.hide()
+        if getattr(self, "_skip_next_restore_focus", False):
+            self._skip_next_restore_focus = False
+            return
         self._restore_previous_focus()
 
     def toggle(self):
@@ -3920,11 +4781,18 @@ class QtEffectPalette:
         """Section view-models the app window binds to; set before AppWindow.qml loads."""
         self.shortcuts_settings = ShortcutsViewModel(self._settings_services)
         self.aliases_settings = AliasesViewModel(self._settings_services)
-        # Aliases are commands in the shortcut catalog too.
+        self.combos_settings = CombosViewModel(self._settings_services)
+        # Aliases and combos are commands in the shortcut catalog too.
         self.aliases_settings.saved.connect(self.shortcuts_settings.refresh)
+        self.combos_settings.saved.connect(self.shortcuts_settings.refresh)
         self.diagnostics_settings = DiagnosticsViewModel(self._settings_services)
-        return {"general": self.general_settings, "shortcuts": self.shortcuts_settings,
-                "aliases": self.aliases_settings, "diagnostics": self.diagnostics_settings}
+        return {
+            "general": self.general_settings,
+            "shortcuts": self.shortcuts_settings,
+            "aliases": self.aliases_settings,
+            "combos": self.combos_settings,
+            "diagnostics": self.diagnostics_settings,
+        }
 
     def show_app_window(self, section: str = "general"):
         self.general_settings.refresh()  # start-up or language may have changed elsewhere
@@ -3936,6 +4804,8 @@ class QtEffectPalette:
         else:
             self.shortcuts_settings.refresh()  # catalogs, aliases or Premiere's profile may have changed
             self.aliases_settings.refresh_targets()
+            if self.combos_settings is not None:
+                self.combos_settings.refresh()
             self.diagnostics_settings.refresh()
         window = self.app_window
         window.showSection(section)
@@ -4437,7 +5307,7 @@ def run_smoke_test(report_path: Path) -> int:
             if window is None:
                 report["error"] = "AppWindow.qml did not load"
             else:
-                for section in ("general", "shortcuts", "aliases", "diagnostics"):
+                for section in ("general", "shortcuts", "aliases", "combos", "diagnostics"):
                     window.showSection(section)
                     palette.app.processEvents()
                     if window.property("section") == section:

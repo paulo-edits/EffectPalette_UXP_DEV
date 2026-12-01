@@ -13,9 +13,12 @@ Item {
     required property bool isFavorite
     required property bool selected
     required property var matchRanges
+    required property bool isPinned
+    required property string shortcutHint
 
     signal clicked()
     signal activated()
+    signal pinToggled()
 
     function escapeHtml(text) {
         return ("" + text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
@@ -154,7 +157,7 @@ Item {
 
             Column {
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - icon.width - badge.width - Theme.spaceMd * 3
+                width: Math.max(40, parent.width - icon.width - trailingRow.width - Theme.spaceMd * 3)
                 spacing: 1
 
                 Text {
@@ -182,22 +185,97 @@ Item {
                 }
             }
 
-            Rectangle {
-                id: badge
+            Row {
+                id: trailingRow
                 anchors.verticalCenter: parent.verticalCenter
-                width: badgeLabel.implicitWidth + Theme.spaceMd
-                height: 18
-                radius: Theme.radiusSm
-                color: Qt.rgba(row.accent.r, row.accent.g, row.accent.b, 0.22)
+                spacing: Theme.spaceXs
 
-                Text {
-                    id: badgeLabel
-                    anchors.centerIn: parent
-                    text: row.typeLabel
-                    color: row.accent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.sizeCaption
-                    font.bold: true
+                Rectangle {
+                    id: shortcutPill
+                    objectName: "shortcutHintPill"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.shortcutHint.length > 0
+                    width: visible ? shortcutLabel.implicitWidth + 10 : 0
+                    height: 18
+                    radius: Theme.radiusSm
+                    color: Theme.surfaceOverlay
+                    border.width: 1
+                    border.color: Theme.border
+
+                    Text {
+                        id: shortcutLabel
+                        anchors.centerIn: parent
+                        text: row.shortcutHint
+                        color: Theme.textMuted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Medium
+                    }
+                }
+
+                Rectangle {
+                    id: pinButton
+                    objectName: "pinButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.isPinned || hoverArea.containsMouse || pinArea.containsMouse
+                    width: visible ? 22 : 0
+                    height: 22
+                    radius: Theme.radiusSm
+                    color: pinArea.containsMouse ? Theme.surfaceOverlay : "transparent"
+
+                    Canvas {
+                        anchors.centerIn: parent
+                        width: 12; height: 12
+                        property bool active: row.isPinned
+                        onActiveChanged: requestPaint()
+                        onPaint: {
+                            const c = getContext("2d")
+                            c.reset()
+                            const col = row.isPinned ? ("" + row.accent) : ("" + Theme.textFaint)
+                            c.strokeStyle = col
+                            c.fillStyle = col
+                            c.lineWidth = 1.4
+                            c.lineCap = "round"
+                            c.lineJoin = "round"
+                            c.beginPath()
+                            c.moveTo(4, 2); c.lineTo(8, 2); c.lineTo(7.5, 5.5); c.lineTo(9.5, 7.2)
+                            c.lineTo(2.5, 7.2); c.lineTo(4.5, 5.5); c.closePath()
+                            if (row.isPinned) c.fill()
+                            c.stroke()
+                            c.beginPath(); c.moveTo(6, 7.2); c.lineTo(6, 10.8); c.stroke()
+                        }
+                    }
+
+                    MouseArea {
+                        id: pinArea
+                        z: 3
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: (mouse) => {
+                            mouse.accepted = true
+                            row.pinToggled()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: badge
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: badgeLabel.implicitWidth + Theme.spaceMd
+                    height: 18
+                    radius: Theme.radiusSm
+                    color: Qt.rgba(row.accent.r, row.accent.g, row.accent.b, 0.22)
+
+                    Text {
+                        id: badgeLabel
+                        anchors.centerIn: parent
+                        text: row.typeLabel
+                        color: row.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.sizeCaption
+                        font.bold: true
+                    }
                 }
             }
         }
@@ -205,6 +283,7 @@ Item {
 
     MouseArea {
         id: hoverArea
+        z: -1
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor

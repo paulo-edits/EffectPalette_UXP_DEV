@@ -6,6 +6,7 @@ ListView {
 
     signal rowActivated(int index)
     signal rowClicked(int index)
+    signal rowPinToggled(int index)
 
     clip: true
     // Breathing room above the first row and below the last. Palette.qml drops the
@@ -131,5 +132,6 @@ ListView {
         selected: index === list.currentIndex
         onClicked: list.rowClicked(index)
         onActivated: list.rowActivated(index)
+        onPinToggled: list.rowPinToggled(index)
     }
 }

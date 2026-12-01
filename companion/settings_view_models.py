@@ -68,9 +68,13 @@ class GeneralSettingsViewModel(QtCore.QObject):
     capturingChanged = QtCore.Signal()
     shortcutErrorsChanged = QtCore.Signal()
     favoritesChanged = QtCore.Signal()
+    nestConfigChanged = QtCore.Signal()
+    backupStatusChanged = QtCore.Signal()
 
     DEFAULT_PALETTE_SHORTCUT = "Ctrl+Space"
     DEFAULT_QUIT_SHORTCUT = "Ctrl+Q"
+    DEFAULT_NEST_BIN = "Nested Clips"
+    DEFAULT_NEST_PREFIX = "FXN-"
 
     def __init__(self, services: SettingsServices, parent=None):
         super().__init__(parent)
@@ -90,6 +94,10 @@ class GeneralSettingsViewModel(QtCore.QObject):
         self._template_path = ""
         self._favorites_error = ""
         self._custom_favorites: list[dict] = []
+        self._nest_bin = self.DEFAULT_NEST_BIN
+        self._nest_prefix = self.DEFAULT_NEST_PREFIX
+        self._backup_status = ""
+        self._backup_error = ""
         self.refresh()
 
     # --- properties -----------------------------------------------------------------
@@ -167,6 +175,22 @@ class GeneralSettingsViewModel(QtCore.QObject):
     def customFavorites(self) -> list[dict]:
         return [dict(entry) for entry in self._custom_favorites]
 
+    @QtCore.Property(str, notify=nestConfigChanged)
+    def nestBin(self) -> str:
+        return self._nest_bin
+
+    @QtCore.Property(str, notify=nestConfigChanged)
+    def nestPrefix(self) -> str:
+        return self._nest_prefix
+
+    @QtCore.Property(str, notify=backupStatusChanged)
+    def backupStatus(self) -> str:
+        return self._backup_status
+
+    @QtCore.Property(str, notify=backupStatusChanged)
+    def backupError(self) -> str:
+        return self._backup_error
+
     # --- commands -------------------------------------------------------------------
 
     @QtCore.Slot()
@@ -187,7 +211,56 @@ class GeneralSettingsViewModel(QtCore.QObject):
         quit_val = core.get("quitShortcut", self.DEFAULT_QUIT_SHORTCUT)
         self._set("_quit_shortcut", "" if quit_val is None else str(quit_val),
                   self.coreShortcutsChanged)
+        loader = getattr(self._services, "load_nest_preferences", None)
+        nest_prefs = loader() if callable(loader) else {}
+        self._set("_nest_bin", str(nest_prefs.get("nestBin") or self.DEFAULT_NEST_BIN), self.nestConfigChanged)
+        self._set("_nest_prefix", str(nest_prefs.get("nestPrefix") or self.DEFAULT_NEST_PREFIX), self.nestConfigChanged)
         self._refresh_favorites()
+
+    @QtCore.Slot(str)
+    def set_nest_bin(self, value: str) -> None:
+        clean = str(value or "").strip() or self.DEFAULT_NEST_BIN
+        if clean == self._nest_bin:
+            return
+        saver = getattr(self._services, "save_nest_preferences", None)
+        if callable(saver):
+            saver(nest_bin=clean, nest_prefix=self._nest_prefix)
+        self._set("_nest_bin", clean, self.nestConfigChanged)
+
+    @QtCore.Slot(str)
+    def set_nest_prefix(self, value: str) -> None:
+        clean = str(value or "").strip() or self.DEFAULT_NEST_PREFIX
+        if clean == self._nest_prefix:
+            return
+        saver = getattr(self._services, "save_nest_preferences", None)
+        if callable(saver):
+            saver(nest_bin=self._nest_bin, nest_prefix=clean)
+        self._set("_nest_prefix", clean, self.nestConfigChanged)
+
+    @QtCore.Slot()
+    def export_settings(self) -> None:
+        self._set("_backup_error", "", self.backupStatusChanged)
+        exporter = getattr(self._services, "export_settings_dialog", None)
+        if not callable(exporter):
+            return
+        ok, message = exporter()
+        if ok:
+            self._set("_backup_status", message, self.backupStatusChanged)
+        elif message:
+            self._set("_backup_error", message, self.backupStatusChanged)
+
+    @QtCore.Slot()
+    def import_settings(self) -> None:
+        self._set("_backup_error", "", self.backupStatusChanged)
+        importer = getattr(self._services, "import_settings_dialog", None)
+        if not callable(importer):
+            return
+        ok, message = importer()
+        if ok:
+            self._set("_backup_status", message, self.backupStatusChanged)
+            self.refresh()
+        elif message:
+            self._set("_backup_error", message, self.backupStatusChanged)
 
     @QtCore.Slot(str)
     def set_language(self, code: str) -> None:
@@ -1045,6 +1118,212 @@ class AliasesViewModel(QtCore.QObject):
         self._targets_model.set_rows(rows)
 
 
+# --- Combos -----------------------------------------------------------------------------
+
+class CombosViewModel(QtCore.QObject):
+    """Manage user-defined Action Stacks (Combos) with a searchable step picker."""
+
+    changed = QtCore.Signal()
+    saved = QtCore.Signal()
+    pickerChanged = QtCore.Signal()
+    pickerFilterChanged = QtCore.Signal()
+
+    def __init__(self, services: SettingsServices, parent=None):
+        super().__init__(parent)
+        self._services = services
+        self._combos: list[dict] = []
+        self._targets: list[dict] = []
+        self._targets_model = DictListModel(("name", "category", "type", "stepIndex"), "stepIndex", self)
+        self._picker_combo_id = ""
+        self._picker_query = ""
+        self._picker_kind = "all"
+        self._next_id = 1
+        self.refresh()
+
+    @QtCore.Property("QVariantList", notify=changed)
+    def combos(self) -> list[dict]:
+        return [
+            {
+                "id": c["id"],
+                "name": c["name"],
+                "steps": [dict(s) for s in c["steps"]],
+                "stepCount": len(c["steps"]),
+            }
+            for c in self._combos
+        ]
+
+    @QtCore.Property(int, notify=changed)
+    def count(self) -> int:
+        return len(self._combos)
+
+    @QtCore.Property(bool, notify=pickerChanged)
+    def pickerOpen(self) -> bool:
+        return bool(self._picker_combo_id)
+
+    @QtCore.Property(str, notify=pickerChanged)
+    def pickerComboId(self) -> str:
+        return self._picker_combo_id
+
+    @QtCore.Property(QtCore.QObject, constant=True)
+    def pickerModel(self):
+        return self._targets_model
+
+    @QtCore.Property(str, notify=pickerFilterChanged)
+    def pickerKind(self) -> str:
+        return self._picker_kind
+
+    @QtCore.Property("QVariantList", constant=True)
+    def pickerKinds(self) -> list:
+        return [
+            {"code": code, "labelKey": f"aliases_kind_{code}"}
+            for code in ALIAS_KINDS
+        ]
+
+    @QtCore.Slot()
+    def refresh(self) -> None:
+        loader = getattr(self._services, "combo_entries", None)
+        raw = loader() if callable(loader) else []
+        self._combos = [
+            {
+                "id": str(c.get("id") or f"combo-{idx + 1}"),
+                "name": str(c.get("name") or ""),
+                "steps": [dict(s) for s in (c.get("steps") or [])],
+            }
+            for idx, c in enumerate(raw)
+        ]
+        self._next_id = len(self._combos) + 1
+        self.refresh_targets()
+        self.changed.emit()
+
+    @QtCore.Slot()
+    def refresh_targets(self) -> None:
+        getter = getattr(self._services, "combo_step_targets", None)
+        self._targets = list(getter()) if callable(getter) else []
+        self._filter_targets()
+
+    @QtCore.Slot(result=str)
+    def add_combo(self) -> str:
+        combo_id = f"combo-{self._next_id}"
+        self._next_id += 1
+        base = self._services.translate("combos_default_name")
+        existing = {self._services.normalize(c["name"]) for c in self._combos}
+        name = base
+        suffix = 2
+        while self._services.normalize(name) in existing:
+            name = f"{base} {suffix}"
+            suffix += 1
+        self._combos.append({"id": combo_id, "name": name, "steps": []})
+        self.changed.emit()
+        self.open_picker(combo_id)
+        return combo_id
+
+    @QtCore.Slot(str, str)
+    def rename_combo(self, combo_id: str, name: str) -> None:
+        combo = self._find(combo_id)
+        if combo is None:
+            return
+        clean = str(name or "").strip()
+        if not clean or clean == combo["name"]:
+            return
+        combo["name"] = clean
+        self._persist()
+
+    @QtCore.Slot(str)
+    def remove_combo(self, combo_id: str) -> None:
+        before = len(self._combos)
+        self._combos = [c for c in self._combos if c["id"] != combo_id]
+        if len(self._combos) == before:
+            return
+        if self._picker_combo_id == combo_id:
+            self.close_picker()
+        self._persist()
+
+    @QtCore.Slot(str, int, int)
+    def move_step(self, combo_id: str, step_index: int, delta: int) -> None:
+        combo = self._find(combo_id)
+        if combo is None:
+            return
+        steps = combo["steps"]
+        target = step_index + delta
+        if not (0 <= step_index < len(steps) and 0 <= target < len(steps)):
+            return
+        steps[step_index], steps[target] = steps[target], steps[step_index]
+        self._persist()
+
+    @QtCore.Slot(str, int)
+    def remove_step(self, combo_id: str, step_index: int) -> None:
+        combo = self._find(combo_id)
+        if combo is None or not (0 <= step_index < len(combo["steps"])):
+            return
+        combo["steps"].pop(step_index)
+        self._persist()
+
+    @QtCore.Slot(str)
+    def open_picker(self, combo_id: str) -> None:
+        self._picker_combo_id = combo_id
+        self._picker_query = ""
+        self._picker_kind = "all"
+        self.refresh_targets()
+        self.pickerFilterChanged.emit()
+        self.pickerChanged.emit()
+
+    @QtCore.Slot()
+    def close_picker(self) -> None:
+        if self._picker_combo_id:
+            self._picker_combo_id = ""
+            self.pickerChanged.emit()
+
+    @QtCore.Slot(str)
+    def set_picker_query(self, text: str) -> None:
+        if text != self._picker_query:
+            self._picker_query = text
+            self._filter_targets()
+
+    @QtCore.Slot(str)
+    def set_picker_kind(self, code: str) -> None:
+        if code in ALIAS_KINDS and code != self._picker_kind:
+            self._picker_kind = code
+            self.pickerFilterChanged.emit()
+            self._filter_targets()
+
+    @QtCore.Slot(int)
+    def pick_step(self, target_index: int) -> None:
+        combo = self._find(self._picker_combo_id)
+        if combo is None or not (0 <= target_index < len(self._targets)):
+            return
+        payload = dict(self._targets[target_index]["payload"])
+        combo["steps"].append(payload)
+        self._persist()
+
+    def _find(self, combo_id: str) -> dict | None:
+        return next((c for c in self._combos if c["id"] == combo_id), None)
+
+    def _persist(self) -> None:
+        saver = getattr(self._services, "save_combo_entries", None)
+        if callable(saver):
+            valid = [c for c in self._combos if c["name"].strip() and c["steps"]]
+            saver(valid)
+        self.changed.emit()
+        self.saved.emit()
+
+    def _filter_targets(self) -> None:
+        normalize = self._services.normalize
+        tokens = normalize(self._picker_query).split()
+        rows = []
+        for idx, target in enumerate(self._targets):
+            if self._picker_kind != "all" and target.get("kind") != self._picker_kind:
+                continue
+            haystack = normalize(f"{target['name']} {target['category']}")
+            if all(tok in haystack for tok in tokens):
+                rows.append({
+                    "name": target["name"],
+                    "category": target["category"],
+                    "type": target["payload"].get("type", ""),
+                    "stepIndex": idx,
+                })
+        self._targets_model.set_rows(rows)
+
+
 # --- Diagnostics ------------------------------------------------------------------------
 
 class DiagnosticsViewModel(QtCore.QObject):
@@ -1063,6 +1342,10 @@ class DiagnosticsViewModel(QtCore.QObject):
         self._status = ""
         self._attention = 0
         self._log_path = ""
+        self._kys_profile_path = ""
+        self._kys_commands: list[dict] = []
+        self._kys_backups: list[dict] = []
+        self._kys_note = ""
         self.refresh()
 
     @QtCore.Property(QtCore.QObject, constant=True)
@@ -1091,6 +1374,30 @@ class DiagnosticsViewModel(QtCore.QObject):
     def devBuild(self) -> bool:
         return bool(self._log_path)
 
+    @QtCore.Property(str, notify=changed)
+    def kysProfilePath(self) -> str:
+        return self._kys_profile_path
+
+    @QtCore.Property("QVariantList", notify=changed)
+    def kysCommands(self) -> list[dict]:
+        return [dict(row) for row in self._kys_commands]
+
+    @QtCore.Property(int, notify=changed)
+    def kysBoundCount(self) -> int:
+        return sum(1 for row in self._kys_commands if row.get("bound"))
+
+    @QtCore.Property(int, notify=changed)
+    def kysTotalCount(self) -> int:
+        return len(self._kys_commands)
+
+    @QtCore.Property("QVariantList", notify=changed)
+    def kysBackups(self) -> list[dict]:
+        return [dict(row) for row in self._kys_backups]
+
+    @QtCore.Property(str, notify=changed)
+    def kysNote(self) -> str:
+        return self._kys_note
+
     @QtCore.Slot()
     def refresh(self) -> None:
         translate = self._services.translate
@@ -1106,6 +1413,12 @@ class DiagnosticsViewModel(QtCore.QObject):
         self._attention = sum(1 for row in rows if not row["healthy"])
         self._log_path = self._services.log_path()
         self._model.set_rows(rows)
+        inspector = getattr(self._services, "kys_assistant_state", None)
+        if callable(inspector):
+            state = inspector() or {}
+            self._kys_profile_path = str(state.get("profilePath") or "")
+            self._kys_commands = list(state.get("commands") or [])
+            self._kys_backups = list(state.get("backups") or [])
         self.changed.emit()
 
     @QtCore.Slot(str)
@@ -1121,6 +1434,19 @@ class DiagnosticsViewModel(QtCore.QObject):
             self._notes[key] = self._services.translate("diag_waiting_file")
             self.refresh()
         self._notes[key] = self._services.run_diagnostic_action(row["action"])
+        self.refresh()
+
+    @QtCore.Slot()
+    def configure_kys(self) -> None:
+        self._kys_note = self._services.run_diagnostic_action("configure_premiere_bindings")
+        self.refresh()
+
+    @QtCore.Slot(str)
+    def restore_kys_backup(self, backup_path: str) -> None:
+        restorer = getattr(self._services, "restore_kys_backup", None)
+        if not callable(restorer):
+            return
+        self._kys_note = restorer(backup_path)
         self.refresh()
 
     @QtCore.Slot()

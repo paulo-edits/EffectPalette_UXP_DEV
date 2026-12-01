@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.56.0",
+    [string]$Version = "0.57.0",
     [string]$Python = "python",
     [switch]$InstallBuildDeps,
     [switch]$SkipInstaller

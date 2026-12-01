@@ -53,6 +53,8 @@ Column {
         }
     }
 
+    KysAssistantCard {}
+
     Card {
         objectName: "logCard"
         visible: diagnostics.devBuild

@@ -13,7 +13,7 @@ Item {
     // Internal keys, shared with the view-model and settings; shown translated.
     // Every filter the palette can be in needs a tab, or an active one (say from /trans)
     // is invisible -- the tests check this list against CATEGORY_TYPE_FILTERS.
-    readonly property var categories: ["Todos", "Video", "Audio", "Transicoes", "Presets", "Projeto", "Favoritos"]
+    readonly property var categories: ["Todos", "Video", "Audio", "Transicoes", "Presets", "Projeto", "Novo", "Favoritos"]
     readonly property int activeIndex: categories.indexOf(activeCategory)
 
     // Tab / Shift+Tab from the search field: the next or previous tab, wrapping around.

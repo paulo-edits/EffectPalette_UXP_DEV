@@ -160,8 +160,9 @@ class HelperTests(unittest.TestCase):
     def test_every_listed_generic_item_can_be_applied(self):
         import uxp_execution_adapter as ux
         keys = [item["genericKey"] for item in app.GENERIC_ITEMS]
-        self.assertNotIn("color_matte", keys, "Color Matte has no UXP path and must not be offered")
-        self.assertTrue(set(keys) <= ux._GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE, keys)
+        self.assertIn("color_matte", keys, "Color Matte is now supported natively via File > New WM_COMMAND")
+        self.assertIn("universal_counting_leader", keys)
+        self.assertTrue(set(keys) <= ux._GENERIC_ITEM_KEYS_NATIVE_SUPPORTED, keys)
 
     def test_portuguese_strings_carry_their_accents(self):
         unaccented = ("Transicoes", "transicao", "Aplicacao", "aplicacao", " nao ", "sequencia", "Ingles",
@@ -234,7 +235,7 @@ class RowIconTests(unittest.TestCase):
         "transition_audio": "transition",
         "preset": "preset",
         "project_item": "project",
-        "generic_item": "favorite",
+        "generic_item": "layers",
         "favorite_item": "favorite",
         "timeline_action": "layers",
         "label_group_action": "label",
@@ -717,7 +718,7 @@ class SmokeTestModeTests(unittest.TestCase):
             self.assertTrue(report.exists(), result.stdout[-1500:] + result.stderr[-1500:])
             data = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual((result.returncode, data["error"], data["qml_warnings"]), (0, "", []))
-            self.assertEqual(data["sections"], ["general", "shortcuts", "aliases", "diagnostics"])
+            self.assertEqual(data["sections"], ["general", "shortcuts", "aliases", "combos", "diagnostics"])
             self.assertFalse(data["frozen"])
 
 

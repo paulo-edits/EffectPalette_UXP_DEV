@@ -26,7 +26,10 @@ async function run() {
     "timeline.createNest",
     "timeline.organizeNativeNest",
     "timeline.insertProjectItem",
-    "timeline.checkTrackAvailability"
+    "timeline.checkTrackAvailability",
+    "timeline.removeEffects",
+    "timeline.setIntrinsicParam",
+    "timeline.snapshotRootItems"
   ]) {
     assert.strictEqual(adapter.normalizeAction({ type }).ok, true, `expected ${type} to be supported`);
   }

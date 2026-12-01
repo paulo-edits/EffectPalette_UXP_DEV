@@ -7,10 +7,21 @@ Item {
 
     property bool open: false
     property alias nestName: nameInput.text
+    property string titleKey: "nest_dialog_question"
+    property string labelKey: "nest_name_label"
+    property string hintKey: "nest_name_hint"
+    property string confirmKey: "nest_confirm"
 
     signal confirmed(string name)
     signal cancelled()
 
+    function configure(tKey, lKey, hKey, cKey) {
+        titleKey = tKey || "nest_dialog_question"
+        labelKey = lKey || "nest_name_label"
+        hintKey = hKey || "nest_name_hint"
+        confirmKey = cKey || "nest_confirm"
+        nameInput.text = ""
+    }
     function takeFocus() { nameInput.forceActiveFocus() }
     function confirm() { control.confirmed(nameInput.text.trim()); control.open = false }
     function cancel() { control.open = false; control.cancelled() }
@@ -43,7 +54,7 @@ Item {
             spacing: Theme.spaceSm
 
             Text {
-                text: i18n.t("nest_dialog_question") + i18n.retranslate
+                text: i18n.t(control.titleKey) + i18n.retranslate
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.sizeTitle
@@ -51,7 +62,7 @@ Item {
             }
 
             Text {
-                text: i18n.t("nest_name_label") + i18n.retranslate
+                text: i18n.t(control.labelKey) + i18n.retranslate
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.sizeCaption
@@ -84,7 +95,7 @@ Item {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: i18n.t("nest_name_hint") + i18n.retranslate
+                        text: i18n.t(control.hintKey) + i18n.retranslate
                         color: Theme.textFaint
                         font: nameInput.font
                         visible: nameInput.text.length === 0
@@ -143,7 +154,7 @@ Item {
                     Text {
                         id: confirmLabel
                         anchors.centerIn: parent
-                        text: i18n.t("nest_confirm") + i18n.retranslate
+                        text: i18n.t(control.confirmKey) + i18n.retranslate
                         color: "#FFFFFF"
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.sizeCaption

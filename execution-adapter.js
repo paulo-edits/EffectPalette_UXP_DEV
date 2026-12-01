@@ -17,7 +17,10 @@ const SUPPORTED_ACTIONS = Object.freeze([
   "timeline.createNest",
   "timeline.organizeNativeNest",
   "timeline.insertProjectItem",
-  "timeline.checkTrackAvailability"
+  "timeline.checkTrackAvailability",
+  "timeline.removeEffects",
+  "timeline.setIntrinsicParam",
+  "timeline.snapshotRootItems"
 ]);
 
 // requestId is echoed on failures for the same reason it is on successes: the companion

@@ -114,6 +114,8 @@ class ResultsModel(QtCore.QAbstractListModel):
     AccentColorRole = QtCore.Qt.ItemDataRole.UserRole + 7
     PayloadRole = QtCore.Qt.ItemDataRole.UserRole + 8
     MatchRangesRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    IsPinnedRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    ShortcutHintRole = QtCore.Qt.ItemDataRole.UserRole + 11
 
     _ROLE_ATTRIBUTES = {
         TitleRole: "title",
@@ -125,6 +127,8 @@ class ResultsModel(QtCore.QAbstractListModel):
         AccentColorRole: "accent_color",
         PayloadRole: "payload",
         MatchRangesRole: "match_ranges",
+        IsPinnedRole: "is_pinned",
+        ShortcutHintRole: "shortcut_hint",
     }
 
     _ROLE_QML_NAMES = {
@@ -137,6 +141,8 @@ class ResultsModel(QtCore.QAbstractListModel):
         AccentColorRole: b"accentColor",
         PayloadRole: b"payload",
         MatchRangesRole: b"matchRanges",
+        IsPinnedRole: b"isPinned",
+        ShortcutHintRole: b"shortcutHint",
     }
 
     def __init__(self, parent=None):
@@ -313,6 +319,22 @@ class PaletteViewModel(QtCore.QObject):
     def refresh(self) -> None:
         self._recompute()
 
+    @QtCore.Slot(int)
+    def toggle_pin_at(self, index: int) -> None:
+        payload = self._results.payload_at(index)
+        if not payload:
+            return
+        toggler = getattr(self._services, "toggle_pin", None)
+        if not callable(toggler):
+            return
+        toggler(payload)
+        self._recompute()
+
+    @QtCore.Slot()
+    def toggle_pin_selected(self) -> None:
+        if self._selected_index >= 0:
+            self.toggle_pin_at(self._selected_index)
+
     # --- internals ------------------------------------------------------------------
 
     def _recompute(self) -> None:
@@ -323,6 +345,7 @@ class PaletteViewModel(QtCore.QObject):
             self.statusTextChanged.emit()
         raw = self._services.resolve_alias(self._raw_query.strip())
         label_filter = self._services.parse_label_command(raw)
+        showing_idle_items = False
 
         if label_filter is not None:
             self._result_set = _unscored(self._services.build_label_color_items(label_filter))
@@ -331,23 +354,51 @@ class PaletteViewModel(QtCore.QObject):
             query, slash_category, matched = self._services.parse_slash_command(raw)
             if matched and slash_category != self._active_category:
                 self._set_active_category(slash_category)
-            if query:
+            slash_hints_fn = getattr(self._services, "build_slash_command_hints", None)
+            if not matched and raw.startswith("/") and " " not in raw and callable(slash_hints_fn):
+                hints = slash_hints_fn(raw)
+                if hints:
+                    self._result_set = _unscored(hints)
+                    query = raw
+                else:
+                    self._result_set = self._services.search(
+                        query, type_filters=self._resolve_type_filters()
+                    )
+            elif query:
                 self._result_set = self._services.search(
                     query, type_filters=self._resolve_type_filters()
                 )
+                param_fn = getattr(self._services, "parse_parametric_command", None)
+                param_item = param_fn(query) if callable(param_fn) else None
+                if param_item is not None:
+                    self._result_set = SearchResultSet(
+                        items=(param_item,) + self._result_set.items,
+                        match_infos=(MatchInfo(score=1100.0, ranges=()),) + self._result_set.match_infos,
+                        total_count=self._result_set.total_count + 1,
+                        visible_count=self._result_set.visible_count + 1,
+                        query=self._result_set.query,
+                    )
             else:
-                self._result_set = _unscored(())
+                idle_fn = getattr(self._services, "build_idle_items", None)
+                idle_items = idle_fn(self._resolve_type_filters()) if callable(idle_fn) else []
+                self._result_set = _unscored(idle_items)
+                showing_idle_items = bool(idle_items)
 
         self._set_query(query)
         rows: list[ResultRowModel] = []
         match_infos = self._result_set.match_infos
         for idx, item in enumerate(self._result_set.items):
             row = self._services.build_row_model(item)
-            if query:
+            updates: dict = {}
+            if query and item.get("type") != "slash_command":
                 raw_ranges = match_infos[idx].ranges if idx < len(match_infos) else ()
                 mapped = map_match_ranges_to_title(row.title, query, raw_ranges)
                 if mapped:
-                    row = dataclasses.replace(row, match_ranges=mapped)
+                    updates["match_ranges"] = mapped
+            if showing_idle_items and idx < 6:
+                updates["shortcut_hint"] = f"Alt+{idx + 1}"
+            if updates:
+                row = dataclasses.replace(row, **updates)
             rows.append(row)
         self._results.set_rows(rows)
 

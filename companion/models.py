@@ -35,6 +35,8 @@ class ResultRowModel:
     accent_kind: str
     accent_color: str | None = None
     match_ranges: tuple[tuple[int, int], ...] = ()
+    is_pinned: bool = False
+    shortcut_hint: str = ""
 
 
 @dataclass(frozen=True)

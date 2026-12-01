@@ -34,16 +34,17 @@ class AppWindowShellTests(unittest.TestCase):
         self._settle()
 
     def context(self):
-        from settings_view_models import (AliasesViewModel, DiagnosticsViewModel, GeneralSettingsViewModel,
-                                          ShortcutsViewModel)
+        from settings_view_models import (AliasesViewModel, CombosViewModel, DiagnosticsViewModel,
+                                          GeneralSettingsViewModel, ShortcutsViewModel)
         from test_settings_view_models import FakeSettingsServices
         self.services = FakeSettingsServices()
         self.general = GeneralSettingsViewModel(self.services)
         self.shortcuts = ShortcutsViewModel(self.services)
         self.aliases = AliasesViewModel(self.services)
+        self.combos = CombosViewModel(self.services)
         self.diagnostics = DiagnosticsViewModel(self.services)
         return {"general": self.general, "shortcuts": self.shortcuts, "aliases": self.aliases,
-                "diagnostics": self.diagnostics}
+                "combos": self.combos, "diagnostics": self.diagnostics}
 
     def tearDown(self):
         self.host.shutdown()

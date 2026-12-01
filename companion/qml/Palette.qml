@@ -31,12 +31,22 @@ Window {
     signal refreshRequested()
     signal applyRequested()
     signal applyWithPlacementRequested(string placement)
+    signal quickApplyIndexRequested(int index)
     signal nestConfirmed(string name)
     signal nestCancelled()
 
     property alias nestPanelOpen: nestPanel.open
 
-    function openNestPanel() { nestPanel.open = true; nestPanel.takeFocus() }
+    function openNestPanel() {
+        nestPanel.configure("nest_dialog_question", "nest_name_label", "nest_name_hint", "nest_confirm")
+        nestPanel.open = true
+        nestPanel.takeFocus()
+    }
+    function openPromptPanel(titleKey, labelKey, hintKey, confirmKey) {
+        nestPanel.configure(titleKey, labelKey, hintKey, confirmKey)
+        nestPanel.open = true
+        nestPanel.takeFocus()
+    }
     function closeNestPanel() { nestPanel.open = false }
 
     property bool shellVisible: false
@@ -143,6 +153,8 @@ Window {
                     onDismissed: root.dismissed()
                     onRefreshRequested: root.refreshRequested()
                     onCycleCategory: (step) => categoryBar.cycle(step)
+                    onPinToggleRequested: vm.toggle_pin_selected()
+                    onQuickApplyIndexRequested: (idx) => root.quickApplyIndexRequested(idx)
                     onTextChanged: vm.set_query(text)
                 }
 
@@ -181,6 +193,7 @@ Window {
                     bottomMargin: footer.shown ? Theme.spaceSm : 0
                     onRowClicked: (index) => vm.set_selected_index(index)
                     onRowActivated: (index) => { vm.set_selected_index(index); root.applyRequested() }
+                    onRowPinToggled: (index) => vm.toggle_pin_at(index)
 
                     Behavior on height {
                         enabled: Theme.animationsEnabled

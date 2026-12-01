@@ -17,7 +17,7 @@ Window {
     readonly property int chromeButtonWidth: 46
     property bool maxButtonHovered: false
 
-    readonly property var sections: ["general", "shortcuts", "aliases", "diagnostics"]
+    readonly property var sections: ["general", "shortcuts", "aliases", "combos", "diagnostics"]
     property string section: "general"
     function showSection(name) {
         if (sections.indexOf(name) >= 0)
@@ -121,6 +121,15 @@ Window {
             title: i18n.t("section_aliases") + i18n.retranslate
             description: i18n.t("section_aliases_desc") + i18n.retranslate
             AliasesSection {}
+        }
+        SectionPage {
+            objectName: "page_combos"
+            anchors.fill: parent
+            visible: win.section === "combos"
+            fillsHeight: true
+            title: i18n.t("section_combos") + i18n.retranslate
+            description: i18n.t("section_combos_desc") + i18n.retranslate
+            CombosSection {}
         }
         SectionPage {
             objectName: "page_diagnostics"
