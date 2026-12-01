@@ -12,9 +12,37 @@ Item {
     required property var accentColor
     required property bool isFavorite
     required property bool selected
+    required property var matchRanges
 
     signal clicked()
     signal activated()
+
+    function escapeHtml(text) {
+        return ("" + text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    }
+
+    function highlightedTitle(plain, ranges, highlightColor) {
+        const source = "" + plain
+        if (!ranges || ranges.length === 0)
+            return escapeHtml(source)
+        let out = ""
+        let cursor = 0
+        for (let i = 0; i < ranges.length; ++i) {
+            const pair = ranges[i]
+            if (!pair || pair.length < 2)
+                continue
+            const s = Math.max(cursor, Math.min(source.length, pair[0]))
+            const e = Math.max(s, Math.min(source.length, pair[1]))
+            if (s > cursor)
+                out += escapeHtml(source.slice(cursor, s))
+            if (e > s)
+                out += "<font color=\"" + highlightColor + "\"><b>" + escapeHtml(source.slice(s, e)) + "</b></font>"
+            cursor = e
+        }
+        if (cursor < source.length)
+            out += escapeHtml(source.slice(cursor))
+        return out
+    }
 
     readonly property color accent: accentColor ? accentColor : metrics.accentFor(accentKind)
 
@@ -130,17 +158,23 @@ Item {
                 spacing: 1
 
                 Text {
+                    objectName: "rowTitle"
                     width: parent.width
-                    text: row.title
+                    textFormat: Text.StyledText
+                    text: row.highlightedTitle(row.title, row.matchRanges, "" + Qt.lighter(row.accent, 1.18))
                     color: Theme.text
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.sizeBody
-                    font.bold: true
+                    font.bold: !(row.matchRanges && row.matchRanges.length > 0)
+                    font.weight: (row.matchRanges && row.matchRanges.length > 0) ? Font.Medium : Font.Bold
                     elide: Text.ElideRight
                 }
                 Text {
+                    objectName: "rowSubtitle"
                     width: parent.width
-                    text: row.subtitle
+                    text: row.selected && row.iconKind === "transition"
+                          ? (row.subtitle.length > 0 ? row.subtitle + " · " : "") + i18n.t("transition_modifiers_hint") + i18n.retranslate
+                          : row.subtitle
                     color: row.selected ? Theme.textMuted : Theme.textFaint
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.sizeCaption

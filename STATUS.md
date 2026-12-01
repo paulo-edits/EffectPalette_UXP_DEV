@@ -2,7 +2,7 @@
 
 Short, current snapshot of what this repo is and what works. For the full decision trail see
 `TECHNICAL_PLAN.md` (append-only slice log); for dated host evidence see `CAPABILITY_MATRIX.md`.
-`UXP_HANDOFF.md`, `PRESET_UXP_RESEARCH.md` and `CEP_UXP_COMPARISON.md` are historical.
+Historical research and handoff notes (`UXP_HANDOFF.md`, `PRESET_UXP_RESEARCH.md`, `CEP_UXP_COMPARISON.md`) live under `docs/archive/`.
 
 ## What it is
 
@@ -12,16 +12,16 @@ FX.palette is a floating Windows companion for Adobe Premiere Pro:
   installer. `companion/app.py` is the whole app (Qt only); `companion/uxp_execution_adapter.py` is
   the Premiere-side boundary.
 - **UXP plugin** (`index.js`, `execution-adapter.js`, `transport.js`, `manifest.json`) — runs
-  headless inside Premiere 25.6+. **No panel**: the only entrypoint is one headless command; all
-  real work arrives over the transport. `index.html` is a bootstrap shell with no UI.
+  headless inside Premiere 25.6+. **No panel**: the only entrypoint is one headless reconnect
+  command (`reconnectCompanion`); all real work arrives over the transport. `index.html` is a
+  bootstrap shell with no UI.
 
 They talk over an outbound-only WebSocket the plugin opens to the companion at
 `ws://localhost:58756`, token-authenticated (`transport.js` ⇄ `uxp_execution_adapter.py`, same
 constants). Every message after the handshake is one `execution-adapter.js` action.
 
-Plugin version: see `manifest.json`. Permissions requested: `clipboard: readAndWrite`,
-`localFileSystem: fullAccess` (auto-locates the user's `.prfpset`), and the single localhost
-network domain.
+Plugin version: see `manifest.json`. Permissions requested: `localFileSystem: fullAccess`
+(auto-locates the user's `.prfpset`) and the single localhost network domain (`ws://localhost:58756`).
 
 ## What works (host-tested, per `CAPABILITY_MATRIX.md` / `TECHNICAL_PLAN.md` stage-4 assessment)
 
@@ -41,19 +41,24 @@ UXP has parity or better for everything the product uses:
 - runs with no panel open
 
 Confirmed platform gaps (no UXP path, and no CEP path either): audio transitions; Color Matte /
-Universal Counting Leader creation; preset reconstruction of effects with a graphical curve UI
-(Lumetri Color, Sapphire, …) — these fail closed with a named error rather than a bad result.
+Universal Counting Leader creation (Color Matte is no longer offered in the palette at all, since
+its colour cannot be set after creation on either platform); parameters stored as opaque data
+(`ArbVideoComponentParam` — Lumetri Color curves, Impact Wiggle's Curve Graph, Sapphire). Since
+0.55.0 such a preset is applied anyway: the opaque parameter is left at the effect's default and
+named in the result ("[Applied] X — without: …"), which replaced the earlier fail-closed error.
 
 ## In progress / not yet verified
 
 - **Favorite item that is a whole sequence** — built, imports as a nested clip, not host-tested.
-- **The 2026-09 audit changes below have not been host-tested yet.** Everything in that pass is
+- **The 2026-09 slop-audit changes have not been host-tested yet.** Everything in that pass is
   covered by the off-host suites (`npm run validate`), which prove the transport/companion contract
   but not Premiere behavior. Host-confirmed so far (2026-09-04, user's session plus automation):
   catalogs listed after a fresh plugin connection, effect/preset apply, API Nest, native Nest
-  (two runs, see below). Still to confirm: the debug window's Log / Diagnostico / Atualizar
-  catalogos buttons, Label via the new focus-conditioned dispatch, and a UDT plugin reload keeping
-  the companion connected.
+  (two runs, see below). Still to confirm: Label via the focus-conditioned dispatch, and a UDT
+  plugin reload keeping the companion connected.
+- **The app window's Shortcuts, Aliases and Diagnostics sections** (Plans B2/C/D, 2026-09-13) have
+  no host test recorded. Neither does 0.55.0's apply-a-preset-anyway behaviour, nor the
+  2026-09-17 audit fixes below.
 
 ## Automated checks
 
@@ -105,23 +110,43 @@ A dead-code / reliability / performance pass over the whole repository. Details 
   `QtHotkeyCatalogEditor`), ~50 tk-era layout/colour constants, tk-compat shims on `QtRootAdapter`,
   write-only nest-mode preference, mojibake comments, `PIL.ImageTk` in the PyInstaller spec.
 
+## Audit fixes (2026-09-17)
+
+A read-only audit of the whole repository, then the fixes it turned up. Details in
+`TECHNICAL_PLAN.md` (last slice). **None of this has run in Premiere yet.**
+
+- **"Open FX.palette" crashed.** The bindable `open_search` action still filled the query through
+  the QtWidgets field deleted in the QML rewrite: the palette opened, the query never arrived.
+- **A failed apply now says why.** The plugin's own message ("Select at least one video clip in the
+  Timeline") used to be discarded and shown as "Failed to apply"; the companion's own statuses
+  (not connected, catalog not ready, identity mismatch) each got their own text too.
+- **The palette can be dismissed mid-apply.** It used to refuse to hide while busy, pinning a stuck
+  apply over Premiere for up to 45 s.
+- **Color Matte removed from the palette**; it could never be applied.
+- **A "Premiere bindings" diagnostic** reports how many of the 19 keystroke-driven commands (Nest,
+  the 16 labels, the label group, Add Tracks) the user's profile actually binds. The profile row
+  now reports the profile itself, which is what its name said.
+- **Portuguese accents** made consistent, and the widget-era dead code removed (11 strings, the
+  colour constants and their nine unused helpers, `WidgetWindowAdapter`).
+
 ## Still to do
 
-- Host-test the audit pass (see "In progress").
+- Host-test the slop-audit pass, Plans B2/C/D, 0.55.0's preset behaviour and the audit fixes above.
 - **UI rewrite in QML** — branch `ui/qml-rewrite`. Phase 1 (view-model extraction into
   `companion/palette_view_models.py` and `companion/window_control.py`) is done and host-tested.
   Phase 2: the search palette is now QML (`companion/qml/`), with its shadow drawn in QML and
   click-through in the shadow margin. Host-tested 2026-09-11 on Premiere 26.5.0: rows render, no
-  empty box on open, focused on the first press. Still to do in phase 2: PyInstaller QML packaging
-  (plan Task 10) and the host tests in plan Task 11 (margin click-through into Premiere, second
-  monitor, native Nest and Label, animations off, the packaged build). The visual pass on the
+  empty box on open, focused on the first press. Still to do in phase 2: the host tests in plan
+  Task 11 (margin click-through into Premiere, second monitor, native Nest and Label, animations
+  off, the packaged build); PyInstaller QML packaging (plan Task 10) is done and is smoke-tested by
+  `build_release.ps1`. The visual pass on the
   palette is done (2026-09-11: tabs incl. Transitions, Tab / Shift+Tab, per-type row icons, status
   strip instead of the footer, live language switching from the tray). Phase 3, the app window
-  (one QML window with General · Shortcuts · Aliases · Diagnostics): Plan A is done and
-  host-tested 2026-09-12. That covers our own title bar with Windows snap layouts, the General
-  section applied live, and the beta tooling removed. It's still reached only from the DEV tray item
-  "App window (preview)". Next: Plans B–D (Shortcuts, Aliases, then Diagnostics plus retiring the
-  old settings, shortcut and alias windows). Recent actions and "Repeat last action" were
-  removed on 2026-09-11. See `TECHNICAL_PLAN.md` (last slice),
+  (one QML window with General · Shortcuts · Aliases · Diagnostics): **complete** — Plan A
+  host-tested 2026-09-12 (our own title bar with Windows snap layouts, the General section applied
+  live, beta tooling removed), Plans B2/C/D landed 2026-09-13 with the Shortcuts, Aliases and
+  Diagnostics sections, the tray's Settings and Edit custom shortcuts opening the window, and the
+  old widget dialogs deleted. Those three sections have no host test yet. Recent actions and
+  "Repeat last action" were removed on 2026-09-11. See `TECHNICAL_PLAN.md` (last slices),
   `docs/superpowers/plans/2026-09-08-qml-palette.md` and
   `docs/superpowers/specs/2026-09-07-companion-qml-ui-rewrite-design.md`.

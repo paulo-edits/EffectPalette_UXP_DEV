@@ -1,10 +1,10 @@
 {
   "name": "fxpalette-uxp",
-  "version": "0.55.0",
+  "version": "0.56.0",
   "private": true,
   "scripts": {
     "validate": "node scripts/validate.js && npm run test:plugin && npm run test:companion",
-    "test:plugin": "node tests/execution-adapter.test.js && node tests/transport.test.js",
+    "test:plugin": "node tests/execution-adapter.test.js && node tests/transport.test.js && node tests/preset-rollback.test.js && node tests/diagnostics-read.test.js && node tests/easing-sampling.test.js && node tests/keyframe-budget.test.js && node tests/effect-apply.test.js && node tests/nest-organize.test.js",
     "test:companion": "python companion/tests/run_tests.py"
   }
 }

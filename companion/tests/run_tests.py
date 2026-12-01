@@ -10,23 +10,17 @@ proves a Premiere behavior - that still needs a real host test (see CLAUDE.md).
 
 from __future__ import annotations
 
-import os
 import sys
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-COMPANION = HERE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
-# Qt must not need a display, and the tests must never write the user's real log.
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-import tempfile
+from _test_env import ensure_isolated_test_env
 
-_LOG_TMP = tempfile.mkdtemp(prefix="fxpalette-tests-")
-os.environ.setdefault("FX_PALETTE_LOG_DIR", _LOG_TMP)
-
-if str(COMPANION) not in sys.path:
-    sys.path.insert(0, str(COMPANION))
+ensure_isolated_test_env()
 
 
 def main() -> int:

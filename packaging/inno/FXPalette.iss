@@ -3,7 +3,7 @@
 #define MyAppExeName "FX.palette.exe"
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.55.0"
+#define MyAppVersion "0.56.0"
 #endif
 
 #ifndef SourceDir
@@ -11,7 +11,7 @@
 #endif
 
 #ifndef CcxFile
-#define CcxFile "..\dist\FXPalette.ccx"
+#define CcxFile "..\dist\com.effectpalette.uxp_premierepro.ccx"
 #endif
 
 [Setup]

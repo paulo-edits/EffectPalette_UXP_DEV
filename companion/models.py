@@ -34,6 +34,7 @@ class ResultRowModel:
     is_favorite: bool
     accent_kind: str
     accent_color: str | None = None
+    match_ranges: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)

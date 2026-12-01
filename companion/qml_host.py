@@ -94,9 +94,12 @@ class QmlPaletteHost(QtCore.QObject):
         """
         if self.engine is None:
             return
-        window = self.window
-        if window is not None:
-            window.close()
+        for root in list(self.engine.rootObjects()):
+            if hasattr(root, "close"):
+                try:
+                    root.close()
+                except Exception:
+                    pass
         self.engine.clearComponentCache()
         self.engine.deleteLater()
         app = QtCore.QCoreApplication.instance()

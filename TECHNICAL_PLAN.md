@@ -1576,3 +1576,105 @@ reported everything working:
 Plan B (the Shortcuts section), then C (Aliases with the target panel), then D (Diagnostics,
 switching the tray entries over, and deleting `QtSettingsCenter`, `QtHotkeyCatalogEditor` and
 `QtAliasTargetPicker`).
+
+## Slice: app window Plans B2 · C · D, and the native-Nest regression — 2026-09-12 → 2026-09-13
+
+Branch `ui/qml-rewrite`, commits `eff8959`..`ac5d0e7`. Recorded here after the fact: the work
+landed without its slice entry, which the 2026-09-17 audit found. Everything below is read from
+the commits and the code, and carries only the host evidence those commits actually claim.
+
+### What changed
+
+- **Shortcuts section** (Plan B/B2): key capture by Windows virtual-key code, so a pt-BR AltGr
+  combination, the numpad and the ABNT2 keys all capture correctly (`shortcut_keys.py`); the
+  catalog, capture, inline validation and debounced save live in
+  `settings_view_models.ShortcutsViewModel`. A remove button on assigned rows. Custom shortcuts
+  that act only in Premiere are registered only while a Premiere window is in front, so a bare "S"
+  stays usable everywhere else (`HotkeyListener._arm_premiere_shortcuts`, driven by a
+  `SetWinEventHook` foreground hook). Premiere collisions are named as Premiere names them, read
+  from its own menu scripts and localized dictionaries (`premiere_names.py`).
+- **Aliases section** (Plan C): `AliasesViewModel` plus the sliding target picker
+  (`AliasTargetPanel.qml`). Rows are validated a moment after typing: a missing field, a duplicate
+  alias or a cycle is an error and is not saved; a target the search cannot find right now is only
+  a warning, because the catalog may legitimately be incomplete (Premiere closed, plugin not yet
+  connected) and an error there would delete a saved alias on the next unrelated edit.
+- **Diagnostics section** (Plan D): `DiagnosticsViewModel` over `collect_diagnostics`, each check a
+  row with its recommended action.
+- **The tray opens the app window** and the old widget dialogs (`QtSettingsCenter`,
+  `QtHotkeyCatalogEditor`, `QtAliasTargetPicker`) are deleted. The DEV-only "App window (preview)"
+  entry is gone.
+- **Native Nest regression, found by the user in real work** (`7256f83`): the QML palette's
+  `_confirm_nest_options` sent every Nest to the plugin API and skipped `_begin_apply`, so the
+  native keystroke route was never taken and an API Nest was never polled (no busy state, no
+  result, no auto-close). Restored to `resolve_nest_mode` routing.
+- **Presets with unwritable settings apply anyway** (`ac5d0e7`, 0.55.0, user decision after hitting
+  it on "Soft Wiggle 01"): an opaque `ArbVideoComponentParam` is left at the effect's default,
+  everything else is applied, and the parameter is returned in `skippedParameters`. The palette
+  shows "[Applied] X — without: Curve Graph (Impact Wiggle)" and stays open long enough to read it.
+  This reverses the earlier fail-closed behaviour; `CAPABILITY_MATRIX.md` rows CL/CM describe the
+  fail-closed state that preceded it.
+- **The `.ccx` is built from the staged runtime files** (`packaging/package_plugin.py`): UDT's own
+  Package command had shipped the whole repository, 8 MB for a 220 KB plugin.
+
+### Evidence
+
+Off-host: `npm run validate` passed at each commit. **No host test is recorded for Plans B2, C or
+D** — the plan document's closing host-test list
+(`docs/superpowers/plans/2026-09-13-app-window-plans-b2-c-d.md`) is still outstanding, as is the
+0.55.0 apply-anyway behaviour in a real Premiere session.
+
+## Slice: audit fixes — crash, error reporting, diagnostics, dead code — 2026-09-17
+
+A read-only audit of the whole repository (user request) found one reproduced crash and several
+user-facing gaps. Each fix below was written test-first; every test was watched failing against the
+unfixed code before the fix went in.
+
+### What changed
+
+- **"Open FX.palette" crashed** (`app.py`, `execute_configured_hotkey_action`). The `open_search`
+  action still filled the query through `palette.entry`, a QtWidgets field deleted in the QML
+  rewrite. The palette opened, the query was never set, and an `AttributeError` was raised inside
+  the timer callback. It affects the command every user can bind in the Shortcuts section, and any
+  saved `open_search` action. Now sets the QML `searchText` property.
+  `test_open_search_shortcut_fills_the_query` boots the real palette and fails with that exact
+  AttributeError against the old code.
+- **The plugin's own error message reaches the user.** The plugin wraps every thrown error as
+  `EXECUTION_FAILED`, and the adapter kept only the code, so "Select at least one video clip in the
+  Timeline", "Clip X is shorter than the imported preset animation" and "Import a .prfpset catalog
+  first" all showed as "Failed to apply". `PremiereUxpExecutionAdapter` now keeps the message
+  (`last_error_message`) and `format_apply_failure(status, message)` shows it when the status is
+  the generic one. The companion's own statuses (not connected, catalog not ready, identity
+  mismatch, timeout) got their own translated text instead of the same generic string.
+- **The palette can be dismissed while an apply is in flight.** `hide()` returned early while busy,
+  so Esc, Ctrl+Space and the tray did nothing for up to 45 s on a stuck generic-item insert, with
+  the palette pinned over Premiere. Hiding no longer cancels the apply: the poll keeps running and
+  its result still lands in the status strip.
+- **Color Matte is no longer offered.** It was listed in `GENERIC_ITEMS` and rejected by the
+  adapter (no UXP path, and none in CEP either — its colour cannot be set after creation), so
+  picking it always failed. A test now requires every listed generic item to have a UXP template.
+- **The shortcut diagnostic was misreporting.** The "Premiere shortcut profile" row checked whether
+  `cmd.clip.nestify` was bound, not whether a profile existed, and its fix text told the user to
+  save a profile. The profile row now reports the profile, and a new "Premiere bindings" row
+  reports how many of the 19 commands the companion drives by keystroke (Nest, the 16 labels, the
+  label group, Add Tracks) are actually bound, pointing at
+  `scripts/configure_premiere_shortcuts.ps1`. A test ties that command list to the script.
+- **Portuguese accents.** Newer strings carried them and older ones did not, visibly mixed in the
+  palette tabs ("Transicoes", "Video", "Audio"), the status strip, the Nest panel and every error
+  label. A test now fails on the unaccented spellings.
+- **Dead code removed:** 11 widget-era `STRINGS` keys (the nest-mode picker, the transition
+  placement dialog, `section_coming_soon`), the widget colour/layout constants and the nine colour
+  helpers that were their only readers (`get_row_visual_tokens`, `blend_colors`, the expo easings
+  and the rest — QML computes these itself in `Theme.qml` and `ResultRow.qml`, and nothing had
+  called them since the rewrite), `WidgetWindowAdapter`, and a stale `_render_chunk_job` in
+  `shutdown()`. `get_filter_palette_color`/`filter_key_for_item_type` stay: `PaletteMetrics.
+  accentFor` in `qml_host.py` still calls them from QML.
+
+### Evidence
+
+Off-host: `npm run validate` passes, 385 companion tests (was 374), pyflakes clean. The three
+palette fixes were each verified by reverting the fix and watching the new test fail with the real
+symptom, then restoring it.
+
+**Not host-tested.** Nothing here has run in Premiere yet. The crash fix, the new error messages,
+dismissing a busy palette and the Premiere-bindings diagnostic all still need the user's own
+session, together with the Plans B2/C/D list above.

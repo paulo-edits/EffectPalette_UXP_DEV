@@ -560,6 +560,19 @@ class OpenCloseMotionTests(unittest.TestCase):
         self._settle()
         self.assertGreater(root.height(), message_height)
 
+    def test_expanded_height_is_known_before_the_list_opens(self):
+        # Placement runs while the window is still compact; it must already know how tall
+        # the window becomes once results appear, or the list runs off a low screen edge.
+        root = self._host(animations=False)
+        self.vm.set_query("")
+        self._settle()
+        compact_estimate = root.property("shellExpandedHeight")
+        self.assertGreater(compact_estimate, root.height() - 2 * root.property("shadowMargin"))
+        self.vm.set_query("gaussian")
+        self._settle()
+        shell_height = root.height() - 2 * root.property("shadowMargin")
+        self.assertEqual(root.property("shellExpandedHeight"), shell_height)
+
 
 class LayoutTests(unittest.TestCase):
     """The spacing pass: one 8 px grid, one shared right edge, readable hints."""
@@ -974,6 +987,55 @@ class LanguageTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self._find("searchPlaceholder").property("text"), "Buscar")
         self.assertEqual(self._find("chip_Todos").property("label"), "Todos")
+
+
+class HighlightAndPlacementTests(unittest.TestCase):
+    def setUp(self):
+        self.app = qt_app()
+        catalog = list(CATALOG) + [{"name": "Cross Dissolve <FX>", "type": "transition_video"}]
+        self.services = FakeQueryServices(catalog)
+        self.vm = PaletteViewModel(self.services)
+        self.apply = ApplyController(FakeAdapter(), FakeScheduler())
+        self.host = QmlPaletteHost(self.vm, self.apply, self.services.translate, animations_enabled=False)
+        self.host.load()
+        self.root = self.host.window
+        self.root.show()
+        self.root.playOpen()
+        self.root.focusSearch()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.host.shutdown()
+
+    def _named(self, name):
+        found = []
+
+        def walk(item):
+            for child in item.childItems():
+                if child.objectName() == name:
+                    found.append(child)
+                walk(child)
+
+        walk(self.root.contentItem())
+        return found
+
+    def test_row_highlights_match_and_escapes_angle_brackets(self):
+        self.root.setProperty("searchText", "dissolve")
+        self.app.processEvents()
+        titles = self._named("rowTitle")
+        self.assertTrue(titles)
+        styled = titles[0].property("text")
+        self.assertIn("<b>Dissolve</b>", styled)
+        self.assertIn("&lt;FX&gt;", styled)
+
+    def test_shift_and_ctrl_enter_emit_transition_placement(self):
+        from PySide6 import QtTest
+        placements = []
+        self.root.applyWithPlacementRequested.connect(placements.append)
+        QtTest.QTest.keyClick(self.root, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.ShiftModifier)
+        QtTest.QTest.keyClick(self.root, QtCore.Qt.Key.Key_Return, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.app.processEvents()
+        self.assertEqual(placements, ["END", "BOTH"])
 
 
 if __name__ == "__main__":

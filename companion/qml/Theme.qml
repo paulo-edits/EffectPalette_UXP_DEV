@@ -76,12 +76,4 @@ QtObject {
         const achromatic = c.hslHue < 0
         return Qt.hsla(achromatic ? 0 : c.hslHue, achromatic ? 0 : 0.65, 0.66, alpha)
     }
-
-    // Linear colour mix, the QML counterpart of app.blend_colors.
-    function mix(a, b, t) {
-        return Qt.rgba(a.r + (b.r - a.r) * t,
-                       a.g + (b.g - a.g) * t,
-                       a.b + (b.b - a.b) * t,
-                       a.a + (b.a - a.a) * t)
-    }
 }

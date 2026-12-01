@@ -31,6 +31,13 @@ Column {
         }
         SettingRow {
             divider: true
+            label: i18n.t("settings_native_preset_apply") + i18n.retranslate
+            hint: i18n.t("settings_native_preset_apply_hint") + i18n.retranslate
+            Switch { objectName: "nativePresetApplySwitch"; checked: general.nativePresetApply
+                     onToggled: (on) => general.set_native_preset_apply(on) }
+        }
+        SettingRow {
+            divider: true
             label: i18n.t("settings_easing") + i18n.retranslate
             hint: i18n.t("settings_easing_hint") + i18n.retranslate
             Switch { objectName: "easingSwitch"; checked: general.reconstructEasing
@@ -48,14 +55,157 @@ Column {
 
     Card {
         SettingRow {
+            objectName: "paletteShortcutRow"
             label: i18n.t("settings_palette_shortcut") + i18n.retranslate
             hint: i18n.t("settings_palette_shortcut_hint") + i18n.retranslate
-            Row { spacing: Theme.spaceXs; Keycap { key: "Ctrl" } Keycap { key: "Space" } }
+            error: general.paletteShortcutError
+            Row {
+                spacing: Theme.spaceXs
+                Rectangle {
+                    id: paletteShortcutCell
+                    objectName: "paletteShortcutCell"
+                    width: Math.max(120, paletteKeyRow.implicitWidth + Theme.spaceMd)
+                    height: 28
+                    radius: Theme.radiusSm
+                    color: general.capturingKey === "palette" ? Theme.surfaceOverlay : "transparent"
+                    border.color: general.capturingKey === "palette"
+                                  ? Theme.accent
+                                  : (paletteShortcutArea.containsMouse ? Theme.border : "transparent")
+                    Row {
+                        id: paletteKeyRow
+                        anchors.centerIn: parent
+                        spacing: Theme.spaceXs
+                        visible: general.capturingKey !== "palette"
+                        Repeater {
+                            model: general.paletteShortcut.length > 0 ? general.paletteShortcut.split("+") : []
+                            delegate: Keycap { required property string modelData; key: modelData }
+                        }
+                    }
+                    Text {
+                        objectName: "paletteCapturePrompt"
+                        visible: general.capturingKey === "palette"
+                        anchors.centerIn: parent
+                        text: i18n.t("shortcuts_press_keys") + i18n.retranslate
+                        color: Theme.accent
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
+                    }
+                    MouseArea {
+                        id: paletteShortcutArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: general.begin_capture("palette")
+                    }
+                }
+            }
         }
         SettingRow {
+            objectName: "quitShortcutRow"
             divider: true
             label: i18n.t("settings_quit_shortcut") + i18n.retranslate
-            Row { spacing: Theme.spaceXs; Keycap { key: "Ctrl" } Keycap { key: "Q" } }
+            hint: i18n.t("settings_quit_shortcut_hint") + i18n.retranslate
+            error: general.quitShortcutError
+            Row {
+                spacing: Theme.spaceXs
+                Rectangle {
+                    id: quitShortcutCell
+                    objectName: "quitShortcutCell"
+                    width: Math.max(96, Math.max(quitKeyRow.implicitWidth, quitDisabledText.implicitWidth) + Theme.spaceMd)
+                    height: 28
+                    radius: Theme.radiusSm
+                    color: general.capturingKey === "quit" ? Theme.surfaceOverlay : "transparent"
+                    border.color: general.capturingKey === "quit"
+                                  ? Theme.accent
+                                  : (quitShortcutArea.containsMouse ? Theme.border : "transparent")
+                    Row {
+                        id: quitKeyRow
+                        anchors.centerIn: parent
+                        spacing: Theme.spaceXs
+                        visible: general.capturingKey !== "quit" && general.quitShortcut.length > 0
+                        Repeater {
+                            model: general.quitShortcut.length > 0 ? general.quitShortcut.split("+") : []
+                            delegate: Keycap { required property string modelData; key: modelData }
+                        }
+                    }
+                    Text {
+                        id: quitDisabledText
+                        objectName: "quitShortcutDisabled"
+                        visible: general.capturingKey !== "quit" && general.quitShortcut.length === 0
+                        anchors.centerIn: parent
+                        text: i18n.t("settings_shortcut_disabled") + i18n.retranslate
+                        color: Theme.textFaint
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
+                    }
+                    Text {
+                        objectName: "quitCapturePrompt"
+                        visible: general.capturingKey === "quit"
+                        anchors.centerIn: parent
+                        text: i18n.t("shortcuts_press_keys") + i18n.retranslate
+                        color: Theme.accent
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
+                    }
+                    MouseArea {
+                        id: quitShortcutArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: general.begin_capture("quit")
+                    }
+                }
+                IconButton {
+                    objectName: "quitShortcutClear"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: general.quitShortcut.length > 0
+                    tip: i18n.t("shortcuts_remove") + i18n.retranslate
+                    onClicked: general.clear_quit_shortcut()
+                }
+            }
+        }
+    }
+
+    Card {
+        SettingRow {
+            objectName: "favoritesTemplateRow"
+            label: i18n.t("settings_favorites_template") + i18n.retranslate
+            hint: general.favoritesSummary + " · " + i18n.t("settings_favorites_template_hint") + i18n.retranslate
+            error: general.favoritesError
+            Row {
+                spacing: Theme.spaceSm
+                Button {
+                    objectName: "openTemplateButton"
+                    text: i18n.t("settings_favorites_open_template") + i18n.retranslate
+                    onClicked: general.open_template_project()
+                }
+                Button {
+                    objectName: "openTemplateFolderButton"
+                    text: i18n.t("diag_action_open_shortcut_folder") + i18n.retranslate
+                    onClicked: general.open_template_folder()
+                }
+            }
+        }
+        SettingRow {
+            objectName: "favoritesMediaRow"
+            divider: true
+            label: i18n.t("settings_favorites_media") + i18n.retranslate
+            hint: i18n.t("settings_favorites_media_hint") + i18n.retranslate
+            Button {
+                objectName: "addFavoriteMediaButton"
+                text: i18n.t("settings_favorites_add_media") + i18n.retranslate
+                onClicked: general.add_custom_favorite()
+            }
+        }
+        Repeater {
+            model: general.customFavorites
+            delegate: SettingRow {
+                required property var modelData
+                divider: true
+                label: modelData.name
+                hint: modelData.mediaPath
+                IconButton {
+                    tip: i18n.t("shortcuts_remove") + i18n.retranslate
+                    onClicked: general.remove_custom_favorite(modelData.mediaPath)
+                }
+            }
         }
     }
 }

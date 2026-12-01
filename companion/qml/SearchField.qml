@@ -9,6 +9,7 @@ Item {
     property bool inputHasFocus: input.activeFocus
 
     signal accepted()
+    signal acceptedWithModifiers(int modifiers)
     signal moveSelection(int delta)
     signal dismissed()
     signal refreshRequested()
@@ -63,6 +64,10 @@ Item {
                 event.accepted = true
             } else if (event.key === Qt.Key_Tab) {
                 control.cycleCategory(1)
+                event.accepted = true
+            } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    && (event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                control.acceptedWithModifiers(event.modifiers)
                 event.accepted = true
             }
         }

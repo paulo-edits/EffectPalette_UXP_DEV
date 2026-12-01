@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 from models import MatchInfo, ResultRowModel, SearchResultSet
-from palette_view_models import ApplyController, PaletteViewModel, ResultsModel
+from palette_view_models import ApplyController, PaletteViewModel, ResultsModel, map_match_ranges_to_title
 
 
 def make_row(title: str, *, accent: str = "video", payload: dict | None = None) -> ResultRowModel:
@@ -445,6 +445,23 @@ class ApplyControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.state, "busy")
         self.controller.set_command_timestamp(7.5)
         self.assertEqual(self.controller.command_timestamp, 7.5)
+
+
+class MatchHighlightMappingTests(unittest.TestCase):
+    def test_maps_exact_and_accented_queries_to_title_indices(self):
+        self.assertEqual(map_match_ranges_to_title("Gaussian Blur", "blur", ((9, 13),)), ((9, 13),))
+        self.assertEqual(map_match_ranges_to_title("Transição Rápida", "transicao"), ((0, 9),))
+        self.assertEqual(map_match_ranges_to_title("Gaussian Blur", "gaus bl"), ((0, 4), (9, 11)))
+        self.assertEqual(map_match_ranges_to_title("Gaussian Blur", ""), ())
+
+    def test_results_model_exposes_match_ranges_to_qml(self):
+        model = ResultsModel()
+        row = make_row("Gaussian Blur")
+        import dataclasses
+        row = dataclasses.replace(row, match_ranges=((9, 13),))
+        model.set_rows([row])
+        self.assertEqual(model.roleNames()[ResultsModel.MatchRangesRole], b"matchRanges")
+        self.assertEqual(model.data(model.index(0, 0), ResultsModel.MatchRangesRole), [[9, 13]])
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ try {
         $PremiereRoot = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Adobe\Premiere Pro"
     }
     $kysFile = Get-ChildItem -LiteralPath $PremiereRoot -Filter "*.kys" -File -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "*.fxpalette-*" } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 
@@ -61,32 +62,43 @@ try {
     }
 
     [xml]$xml = Get-Content -LiteralPath $kysFile.FullName -Raw -Encoding UTF8
-    $globalContext = $xml.SelectSingleNode("//context.global")
-    if (-not $globalContext) {
+    $globalContexts = $xml.SelectNodes("//context.global")
+    if (-not $globalContexts -or $globalContexts.Count -eq 0) {
         Write-InstallLog "The newest .kys file has no context.global node: $($kysFile.FullName)"
         exit 0
     }
 
-    $existingCommands = @{}
-    $usedShortcuts = @{}
-    $highestItem = 0
-    foreach ($node in $globalContext.ChildNodes) {
-        if ($node.Name -match '^item\.(\d+)$') {
-            $highestItem = [Math]::Max($highestItem, [int]$Matches[1])
-        }
-        $command = [string]$node.commandname
-        # Premiere's default .kys lists every assignable command as a bare <commandname> placeholder
-        # even when it has no shortcut bound - so only virtualkey presence means it's really bound.
+    function Test-ValidKysRawVk([string]$rawText, [ref]$outVk) {
         [int64]$rawVk = 0
-        if ([int64]::TryParse([string]$node.virtualkey, [ref]$rawVk)) {
-            if ($command) {
-                $existingCommands[$command] = $true
-            }
-            $candidate = New-ShortcutCandidate -Vk ([int]($rawVk -band 0xFFFF)) `
+        if (-not [int64]::TryParse($rawText, [ref]$rawVk) -or $rawVk -le 0) {
+            return $false
+        }
+        if ($rawVk -ge 0x80000000) {
+            $code = [int]($rawVk - 0x80000000)
+            if ($code -lt 0x20 -or $code -gt 0x7A) { return $false }
+        } else {
+            $code = [int]($rawVk -band 0xFFFF)
+        }
+        if ($code -ge 0x61 -and $code -le 0x7A) { $code = $code - 0x20 }
+        if ($code -le 0 -or $code -gt 0xFF) { return $false }
+        $outVk.Value = $code
+        return $true
+    }
+
+    $existingCommandShortcuts = @{}
+    $usedShortcuts = @{}
+    foreach ($node in $xml.SelectNodes("//*[virtualkey and commandname]")) {
+        $vk = 0
+        if (Test-ValidKysRawVk ([string]$node.virtualkey) ([ref]$vk)) {
+            $command = [string]$node.commandname
+            $candidate = New-ShortcutCandidate -Vk $vk `
                 -Ctrl ([string]$node.'modifier.ctrl' -eq "true") `
                 -Alt ([string]$node.'modifier.alt' -eq "true") `
                 -Shift ([string]$node.'modifier.shift' -eq "true")
             $usedShortcuts[(Get-ShortcutKey $candidate)] = $command
+            if ($command -and -not $existingCommandShortcuts.ContainsKey($command)) {
+                $existingCommandShortcuts[$command] = $candidate
+            }
         }
     }
 
@@ -102,21 +114,17 @@ try {
     $commands += "cmd.sequence.addtracks"
 
     $candidatePool = New-Object System.Collections.Generic.List[object]
-    # Keep generated bindings obscure enough not to collide with normal editing.
-    foreach ($char in ([char[]]"PQRSTUVWXYZABCDEFGHIJKLM")) {
-        $candidatePool.Add((New-ShortcutCandidate -Vk ([int][char]$char) -Ctrl $true -Alt $true -Shift $true))
-    }
-    foreach ($digit in 1..9) {
-        $candidatePool.Add((New-ShortcutCandidate -Vk (0x30 + $digit) -Ctrl $true -Alt $true -Shift $true))
-    }
-    foreach ($vk in 0x7C..0x87) {
-        $candidatePool.Add((New-ShortcutCandidate -Vk $vk -Ctrl $true -Alt $true -Shift $true))
+    # Premiere stores 0x80000000 + ASCII for A..Z and 0..9 (ABNT2-safe uppercase letters first).
+    foreach ($char in ([char[]]"PRSTUVXYZABDFGHIJKLMNOQWEC7890123456")) {
+        $code = [int]$char
+        $candidatePool.Add([pscustomobject]@{ StoredCode = $code; Vk = $code; Ctrl = $true; Alt = $true; Shift = $true })
     }
 
-    $added = 0
+    $chosenByCommand = @{}
     foreach ($command in $commands) {
-        if ($existingCommands.ContainsKey($command)) {
-            Write-InstallLog "Kept existing Premiere command binding: $command"
+        if ($existingCommandShortcuts.ContainsKey($command)) {
+            $existing = $existingCommandShortcuts[$command]
+            $chosenByCommand[$command] = [pscustomobject]@{ StoredCode = $existing.Vk; Vk = $existing.Vk; Ctrl = $existing.Ctrl; Alt = $existing.Alt; Shift = $existing.Shift }
             continue
         }
         $candidate = $candidatePool | Where-Object { -not $usedShortcuts.ContainsKey((Get-ShortcutKey $_)) } | Select-Object -First 1
@@ -124,28 +132,61 @@ try {
             Write-InstallLog "No free internal shortcut candidate for: $command"
             continue
         }
-
-        $highestItem++
-        $item = $xml.CreateElement("item.$highestItem")
-        $item.SetAttribute("Version", "1")
-        $values = [ordered]@{
-            "virtualkey" = ([int64]0x80000000 + [int64]$candidate.Vk).ToString()
-            "modifier.ctrl" = $candidate.Ctrl.ToString().ToLowerInvariant()
-            "modifier.alt" = $candidate.Alt.ToString().ToLowerInvariant()
-            "modifier.shift" = $candidate.Shift.ToString().ToLowerInvariant()
-            "commandname" = $command
-        }
-        foreach ($entry in $values.GetEnumerator()) {
-            $child = $xml.CreateElement($entry.Key)
-            $child.InnerText = $entry.Value
-            [void]$item.AppendChild($child)
-        }
-        [void]$globalContext.AppendChild($item)
+        $chosenByCommand[$command] = $candidate
         $usedShortcuts[(Get-ShortcutKey $candidate)] = $command
-        $existingCommands[$command] = $true
-        $added++
-        Write-InstallLog "Added internal Premiere binding: $command -> $(Get-ShortcutDisplay $candidate)"
     }
+
+    $updatedCommands = @{}
+    foreach ($globalContext in $globalContexts) {
+        $boundInContext = @{}
+        $placeholderInContext = @{}
+        $highestItem = 0
+        foreach ($node in $globalContext.ChildNodes) {
+            if ($node.Name -match '^item\.(\d+)$') {
+                $highestItem = [Math]::Max($highestItem, [int]$Matches[1])
+            }
+            $command = [string]$node.commandname
+            if (-not $command) { continue }
+            $vk = 0
+            if (Test-ValidKysRawVk ([string]$node.virtualkey) ([ref]$vk)) {
+                $boundInContext[$command] = $true
+            } elseif (-not $placeholderInContext.ContainsKey($command)) {
+                $placeholderInContext[$command] = $node
+            }
+        }
+
+        foreach ($command in $commands) {
+            if ($boundInContext.ContainsKey($command) -or -not $chosenByCommand.ContainsKey($command)) {
+                continue
+            }
+            $candidate = $chosenByCommand[$command]
+            $values = [ordered]@{
+                "virtualkey" = ([int64]0x80000000 + [int64]$candidate.StoredCode).ToString()
+                "modifier.ctrl" = $candidate.Ctrl.ToString().ToLowerInvariant()
+                "modifier.alt" = $candidate.Alt.ToString().ToLowerInvariant()
+                "modifier.shift" = $candidate.Shift.ToString().ToLowerInvariant()
+                "commandname" = $command
+            }
+            if ($placeholderInContext.ContainsKey($command)) {
+                $item = $placeholderInContext[$command]
+                $item.RemoveAll()
+                $item.SetAttribute("Version", "1")
+            } else {
+                $highestItem++
+                $item = $xml.CreateElement("item.$highestItem")
+                $item.SetAttribute("Version", "1")
+                [void]$globalContext.AppendChild($item)
+            }
+            foreach ($entry in $values.GetEnumerator()) {
+                $child = $xml.CreateElement($entry.Key)
+                $child.InnerText = $entry.Value
+                [void]$item.AppendChild($child)
+            }
+            $updatedCommands[$command] = $true
+            Write-InstallLog "Added internal Premiere binding: $command -> $(Get-ShortcutDisplay $candidate)"
+        }
+    }
+    $added = $updatedCommands.Count
 
     if ($added -gt 0) {
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss"

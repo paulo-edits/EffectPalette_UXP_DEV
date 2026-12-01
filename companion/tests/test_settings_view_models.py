@@ -38,6 +38,13 @@ class FakeSettingsServices:
         ]
         self.plugin_connected = True
         self.log = ""
+        self.core_shortcuts = {"paletteShortcut": "Ctrl+Space", "quitShortcut": "Ctrl+Q"}
+        self.core_refused = (False, False)
+        self.template_path = r"C:\assets\template_project.prproj"
+        self.open_template_ok = True
+        self.favorites_total = 2
+        self.custom_favorite_entries = []
+        self.picked_favorites = []
 
     def current_language(self):
         return self.language
@@ -62,6 +69,43 @@ class FakeSettingsServices:
             return False
         self.startup = enabled
         return True
+
+    def load_core_shortcuts(self):
+        return dict(self.core_shortcuts)
+
+    def save_core_shortcuts(self, *, palette_shortcut, quit_shortcut):
+        self.calls.append(("save_core_shortcuts", palette_shortcut, quit_shortcut))
+        self.core_shortcuts = {"paletteShortcut": palette_shortcut, "quitShortcut": quit_shortcut}
+        return tuple(self.core_refused)
+
+    def favorites_count(self):
+        return self.favorites_total + len(self.custom_favorite_entries)
+
+    def template_project_path(self):
+        return self.template_path
+
+    def open_template_project(self):
+        self.calls.append(("open_template_project",))
+        return self.open_template_ok
+
+    def open_template_folder(self):
+        self.calls.append(("open_template_folder",))
+        return self.open_template_ok
+
+    def custom_favorites(self):
+        return [dict(entry) for entry in self.custom_favorite_entries]
+
+    def pick_and_add_custom_favorites(self):
+        self.calls.append(("pick_and_add_custom_favorites",))
+        self.custom_favorite_entries.extend(dict(entry) for entry in self.picked_favorites)
+        return self.custom_favorites()
+
+    def remove_custom_favorite(self, media_path):
+        self.calls.append(("remove_custom_favorite", media_path))
+        self.custom_favorite_entries = [
+            entry for entry in self.custom_favorite_entries if entry.get("mediaPath") != media_path
+        ]
+        return self.custom_favorites()
 
     def premiere_labels(self):
         return list(self.labels)
@@ -203,6 +247,30 @@ class GeneralSettingsViewModelTests(unittest.TestCase):
         self.vm.refresh()
         self.assertEqual(seen, ["pt"])
         self.assertEqual(self.vm.languageIndex, 1)
+
+    def test_core_shortcuts_assign_conflict_and_disable_quit(self):
+        self.assertEqual(self.vm.paletteShortcut, "Ctrl+Space")
+        self.assertEqual(self.vm.quitShortcut, "Ctrl+Q")
+        self.vm.assign_core_shortcut("palette", "Ctrl+Shift+P")
+        self.assertEqual(self.vm.paletteShortcut, "Ctrl+Shift+P")
+        self.assertEqual(self.services.calls[-1], ("save_core_shortcuts", "Ctrl+Shift+P", "Ctrl+Q"))
+        self.vm.assign_core_shortcut("quit", "Ctrl+Shift+P")
+        self.assertIn("settings_shortcut_conflict", self.vm.quitShortcutError)
+        self.assertEqual(self.vm.quitShortcut, "Ctrl+Q")
+        self.vm.clear_quit_shortcut()
+        self.assertEqual(self.vm.quitShortcut, "")
+        self.assertEqual(self.services.calls[-1], ("save_core_shortcuts", "Ctrl+Shift+P", ""))
+
+    def test_favorites_actions_and_missing_template_error(self):
+        self.services.picked_favorites = [{"name": "Whoosh", "mediaPath": r"D:\SFX\Whoosh.wav"}]
+        self.vm.add_custom_favorite()
+        self.assertEqual(len(self.vm.customFavorites), 1)
+        self.assertEqual(self.vm.favoritesSummary, "settings_favorites_summary|count=3")
+        self.vm.remove_custom_favorite(r"D:\SFX\Whoosh.wav")
+        self.assertEqual(self.vm.customFavorites, [])
+        self.services.open_template_ok = False
+        self.vm.open_template_project()
+        self.assertEqual(self.vm.favoritesError, "settings_favorites_template_missing")
 
 
 class ShortcutsViewModelTests(unittest.TestCase):

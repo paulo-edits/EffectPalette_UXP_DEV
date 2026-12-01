@@ -144,6 +144,32 @@ async function run() {
   assert.strictEqual(instances.length, 5);
   transport.stop();
 
+  // 6. A plugin that was told it was superseded (another plugin instance took the companion's
+  //    one connection) does not fight for it back at once: two live plugins used to knock each
+  //    other off every half second, losing whatever request was in flight on each switch.
+  assert.ok(transport.SUPERSEDED_RECONNECT_DELAY_MS >= 30000, "a superseded plugin waits a long while");
+  transport.start(handlers, executionAdapter);
+  assert.strictEqual(instances.length, 6);
+  const ws6 = instances[5];
+  handshake(ws6);
+  ws6.serverSend({ type: "superseded" });
+  await flush();
+  assert.strictEqual(ws6.sent.length, 1, "the notice is not an action: nothing is answered");
+  ws6.serverDrop();
+  await sleep(650);
+  assert.strictEqual(instances.length, 6, "no reconnection at the normal 500 ms");
+  assert.strictEqual(transport.getStatus().status, "disconnected");
+  transport.stop();   // clears the long wait
+
+  // Dropped for any other reason, it still reconnects quickly.
+  transport.start(handlers, executionAdapter);
+  const ws7 = instances[6];
+  handshake(ws7);
+  ws7.serverDrop();
+  await sleep(650);
+  assert.strictEqual(instances.length, 8, "an ordinary drop reconnects at the normal delay");
+  transport.stop();
+
   console.log("Transport tests passed.");
 }
 

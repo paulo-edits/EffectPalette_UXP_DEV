@@ -139,6 +139,65 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(app.format_apply_failure("error_something_new"), app.tr("bridge_error_generic"))
         self.assertEqual(app.format_apply_failure(None), app.tr("status_no_response"))
 
+    def test_format_apply_failure_names_the_adapters_own_statuses(self):
+        # These are what the companion itself produces; none of them is a plugin-side code.
+        self.assertEqual(app.format_apply_failure("error_not_connected"), app.tr("apply_error_not_connected"))
+        self.assertEqual(app.format_apply_failure("error_timeout"), app.tr("status_no_response"))
+        self.assertEqual(app.format_apply_failure("error_identity_mismatch"), app.tr("apply_error_identity_mismatch"))
+        self.assertEqual(app.format_apply_failure("error_catalog_not_ready"), app.tr("apply_error_catalog_not_ready"))
+        self.assertEqual(app.format_apply_failure("error_effect_not_found"), app.tr("bridge_error_not_found"))
+        self.assertEqual(app.format_apply_failure("error_transition_not_found"), app.tr("bridge_error_not_found"))
+        self.assertEqual(app.format_apply_failure("error_not_applied"), app.tr("bridge_error_not_inserted"))
+
+    def test_format_apply_failure_prefers_the_plugins_message(self):
+        # The plugin wraps every thrown error as EXECUTION_FAILED; its message is the real reason.
+        message = "Clip \"A001\" is shorter than the imported preset animation."
+        self.assertEqual(app.format_apply_failure("error_execution_failed", message), message)
+        self.assertEqual(app.format_apply_failure("error_execution_failed", ""), app.tr("bridge_error_generic"))
+        # A named companion status wins over a message that came with it.
+        self.assertEqual(app.format_apply_failure("error_not_connected", "ignored"), app.tr("apply_error_not_connected"))
+
+    def test_every_listed_generic_item_can_be_applied(self):
+        import uxp_execution_adapter as ux
+        keys = [item["genericKey"] for item in app.GENERIC_ITEMS]
+        self.assertNotIn("color_matte", keys, "Color Matte has no UXP path and must not be offered")
+        self.assertTrue(set(keys) <= ux._GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE, keys)
+
+    def test_portuguese_strings_carry_their_accents(self):
+        unaccented = ("Transicoes", "transicao", "Aplicacao", "aplicacao", " nao ", "sequencia", "Ingles",
+                      "Portugues", "atualizacao", "selecao", "Metodo", "Automatico", "Posicao", "Inicio",
+                      "extensao", "audio", "Video", "Audio", "video", "indisponivel", "disponivel")
+        for key, entry in app.STRINGS.items():
+            for word in unaccented:
+                self.assertNotIn(word, f" {entry['pt']} ", f"{key!r}: {entry['pt']!r}")
+        self.assertEqual(app.CATEGORY_DISPLAY_LABELS["Transicoes"]["pt"], "Transições")
+        self.assertEqual(app.CATEGORY_DISPLAY_LABELS["Video"]["pt"], "Vídeo")
+        self.assertEqual(app.CATEGORY_DISPLAY_LABELS["Audio"]["pt"], "Áudio")
+
+    def test_widget_era_leftovers_are_gone(self):
+        import window_control
+        for key in ("nest_mode_label", "nest_mode_auto_desc", "transition_dialog_title", "transition_dialog_auto",
+                    "nest_dialog_title", "section_coming_soon"):
+            self.assertNotIn(key, app.STRINGS, key)
+        for name in ("SURFACE_ALT", "ROW_BORDER", "ICON_BG", "REFRESH_BUTTON_BG", "CHIP_BG", "QT_INITIAL_RENDER_ROWS",
+                     "QT_RENDER_CHUNK_ROWS", "WIDTH_MEASURE_SAMPLE", "SEARCH_FONT_SIZE", "BG2"):
+            self.assertFalse(hasattr(app, name), name)
+        # QML computes row, tab and dot colours itself (Theme.qml, ResultRow.qml); these built them
+        # for the deleted widget palette and had no caller left, in app.py or anywhere else.
+        for name in ("get_pill_visual_tokens", "get_row_visual_tokens", "get_connection_state_tokens",
+                     "get_reload_icon_glyph", "ease_out_expo", "ease_in_expo", "blend_colors",
+                     "hex_to_rgb", "rgb_to_hex"):
+            self.assertFalse(hasattr(app, name), name)
+        # The surface/text/semantic palette lives in Theme.qml now; these were its widget copy.
+        for name in ("BG", "BORDER", "TEXT", "TEXT_MUTED", "ACCENT", "GREEN", "ORANGE", "OFFLINE"):
+            self.assertFalse(hasattr(app, name), name)
+        self.assertFalse(hasattr(window_control, "WidgetWindowAdapter"))
+
+    def test_the_colours_qml_still_asks_python_for_are_kept(self):
+        # PaletteMetrics.accentFor (qml_host) is the one surviving caller into app's colour code.
+        self.assertTrue(app.get_filter_palette_color(app.filter_key_for_item_type("preset")).startswith("#"))
+        self.assertEqual(app.derive_connection_state(source="fallback", load_issues=()), "offline")
+
     def test_resolve_nest_mode(self):
         class Adapter:
             def __init__(self, answer):
@@ -438,10 +497,11 @@ class DiagnosticsTests(unittest.TestCase):
         return SimpleNamespace(loader=SimpleNamespace(snapshot=snapshot), hotkey_listener=listener,
                                execution_adapter=adapter)
 
-    def run_checks(self, palette):
+    def run_checks(self, palette, kys_file=None, bound=frozenset()):
         from unittest import mock
         with mock.patch.object(app, "premiere_is_running", return_value=False), \
-             mock.patch.object(app, "find_premiere_command_shortcut", return_value=(None, None)):
+             mock.patch.object(app, "find_premiere_kys_file", return_value=kys_file), \
+             mock.patch.object(app, "bound_premiere_commands", return_value=frozenset(bound)):
             return {row["key"]: row for row in app.collect_diagnostics(palette)}
 
     def test_rows_are_translated_and_the_premiere_row_is_only_a_hint(self):
@@ -455,6 +515,156 @@ class DiagnosticsTests(unittest.TestCase):
     def test_shortcuts_are_healthy_unless_windows_refused_one(self):
         self.assertTrue(self.run_checks(self.palette())["global_shortcuts"]["healthy"])
         self.assertFalse(self.run_checks(self.palette(failed={100}))["global_shortcuts"]["healthy"])
+
+    def test_the_profile_row_is_about_the_profile_and_the_bindings_row_about_the_bindings(self):
+        # A saved .kys with nothing provisioned yet: the profile exists, the bindings do not.
+        rows = self.run_checks(self.palette(), kys_file=Path("C:/kys/Custom.kys"))
+        self.assertTrue(rows["shortcut_profile"]["healthy"])
+        self.assertIn("Custom.kys", rows["shortcut_profile"]["details"])
+        self.assertFalse(rows["premiere_bindings"]["healthy"])
+        self.assertEqual(rows["premiere_bindings"]["action"], "configure_premiere_bindings")
+        self.assertEqual(rows["premiere_bindings"]["recommendation"], app.tr("diag_premiere_bindings_fix"))
+        self.assertEqual(rows["premiere_bindings"]["details"],
+                         app.tr("diag_bindings_details", bound=0, total=len(app.REQUIRED_PREMIERE_COMMANDS)))
+        # No profile at all: both rows need attention.
+        rows = self.run_checks(self.palette())
+        self.assertFalse(rows["shortcut_profile"]["healthy"])
+        # Everything provisioned (the installer's script ran): both healthy.
+        rows = self.run_checks(self.palette(), kys_file=Path("C:/kys/Custom.kys"), bound=app.REQUIRED_PREMIERE_COMMANDS)
+        self.assertTrue(rows["premiere_bindings"]["healthy"])
+        self.assertEqual(rows["premiere_bindings"]["action"], "")
+        self.assertEqual(rows["premiere_bindings"]["recommendation"], app.tr("diag_ready"))
+
+    def test_configure_premiere_bindings_diagnostic_action(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        scheduled = []
+        fake_palette = SimpleNamespace(
+            schedule_configure_premiere_bindings=lambda: scheduled.append(True),
+        )
+        services = app.AppSettingsServices(fake_palette)
+        kys_path = Path("C:/kys/Custom.kys")
+        with mock.patch.object(app, "find_premiere_kys_file", return_value=kys_path), \
+             mock.patch.object(app, "premiere_is_running", return_value=True):
+            note = services.run_diagnostic_action("configure_premiere_bindings")
+        self.assertEqual(scheduled, [True])
+        self.assertEqual(note, app.tr("diag_bindings_waiting_close"))
+
+        with mock.patch.object(app, "find_premiere_kys_file", return_value=kys_path), \
+             mock.patch.object(app, "premiere_is_running", return_value=False), \
+             mock.patch.object(app.premiere_kys, "configure_kys_file", return_value={"added": 18}) as cfg:
+            note = services.run_diagnostic_action("configure_premiere_bindings")
+        cfg.assert_called_once_with(kys_path)
+        self.assertIn("18", note)
+        self.assertIn("Custom.kys", note)
+
+    def test_watched_data_files_includes_transitions(self):
+        self.assertIn(app.UXP_TRANSITIONS_FILE.name, app.WATCHED_DATA_FILES)
+
+    def test_settings_cache_invalidates_on_save_and_path_change(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_a = Path(tmp) / "a.json"
+            settings_b = Path(tmp) / "b.json"
+            app._settings_cache = None
+            with mock.patch.object(app, "SETTINGS_FILE", settings_a):
+                app._save_settings_data({"language": "pt"})
+                self.assertEqual(app._load_settings_data(), {"language": "pt"})
+                # Mutating returned dict does not poison cache.
+                d = app._load_settings_data()
+                d["language"] = "xx"
+                self.assertEqual(app._load_settings_data()["language"], "pt")
+            with mock.patch.object(app, "SETTINGS_FILE", settings_b):
+                self.assertEqual(app._load_settings_data(), {})
+            app._settings_cache = None
+
+    def test_required_premiere_commands_match_the_provisioning_script(self):
+        script = (Path(app.__file__).resolve().parent.parent / "scripts" / "configure_premiere_shortcuts.ps1").read_text(encoding="utf-8")
+        self.assertIn("cmd.clip.nestify", app.REQUIRED_PREMIERE_COMMANDS)
+        self.assertIn("cmd.edit.labelgroup", app.REQUIRED_PREMIERE_COMMANDS)
+        self.assertIn("cmd.sequence.addtracks", app.REQUIRED_PREMIERE_COMMANDS)
+        self.assertEqual(sum(1 for c in app.REQUIRED_PREMIERE_COMMANDS if c.startswith("cmd.edit.label.")), 16)
+        for command in ("cmd.clip.nestify", "cmd.edit.labelgroup", "cmd.sequence.addtracks"):
+            self.assertIn(command, script)
+
+    def test_core_shortcuts_roundtrip_and_disable_quit(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            app._settings_cache = None
+            with mock.patch.object(app, "SETTINGS_FILE", settings_path):
+                self.assertEqual(
+                    app.load_core_shortcuts(),
+                    {"paletteShortcut": "Ctrl+Space", "quitShortcut": "Ctrl+Q"},
+                )
+                app.save_core_shortcuts(palette_shortcut="Ctrl+Shift+P", quit_shortcut="")
+                self.assertEqual(
+                    app.load_core_shortcuts(),
+                    {"paletteShortcut": "Ctrl+Shift+P", "quitShortcut": ""},
+                )
+            app._settings_cache = None
+
+    def test_custom_favorites_merge_and_deduplicate_with_uxp_favorites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            paths = dataclasses.replace(
+                app.DataPaths(),
+                data_dir=data,
+                uxp_transitions_file=data / "uxp_video_transitions.json",
+                uxp_favorites_file=data / "uxp_favorites.json",
+                uxp_effects_file=data / "uxp_effects.json",
+                uxp_project_items_file=data / "uxp_project_items.json",
+                uxp_presets_file=data / "uxp_presets.json",
+                custom_favorites_file=data / "custom_favorites.json",
+            )
+            write_json(paths.uxp_effects_file, {"effects": [{"name": "Blur", "type": "video"}]})
+            write_json(paths.uxp_favorites_file, {"items": [
+                {"name": "TemplateLogo", "mediaPath": r"C:\Assets\Logo.png", "favoriteType": "media"},
+            ]})
+            app.save_custom_favorites([
+                {"name": "DupLogo", "mediaPath": r"C:\assets\logo.png"},
+                {"name": "Whoosh", "mediaPath": r"D:\SFX\Whoosh.wav"},
+            ], paths.custom_favorites_file)
+            loader = app.EffectsLoader(paths)
+            names = [item["name"] for item in loader.snapshot.favorite_items]
+            self.assertEqual(names, ["TemplateLogo", "Whoosh"])
+
+    def test_prfpset_change_handler_filters_target_filename(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        palette = mock.Mock()
+        handler = app.PrfpsetFileChangeHandler(palette, "Effect Presets and Custom Items.prfpset")
+        handler.on_any_event(SimpleNamespace(is_directory=False, src_path=r"C:\Adobe\other.kys", dest_path=""))
+        palette.schedule_prfpset_refresh.assert_not_called()
+        handler.on_any_event(SimpleNamespace(
+            is_directory=False,
+            src_path=r"C:\Adobe\Effect Presets and Custom Items.prfpset",
+            dest_path="",
+        ))
+        palette.schedule_prfpset_refresh.assert_called_once()
+
+    def test_uxp_execution_adapter_is_imported_with_custom_favorites_path(self):
+        self.assertTrue(app.HAS_UXP_ADAPTER)
+        self.assertIsNotNone(app.PremiereUxpExecutionAdapter)
+        self.assertEqual(app.UXP_CUSTOM_FAVORITES_FILE.name, "custom_favorites.json")
+
+    def test_pick_and_add_custom_favorites_uses_none_parent_and_persists(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            paths = dataclasses.replace(app.DataPaths(), data_dir=data, custom_favorites_file=data / "custom_favorites.json")
+            loader = app.EffectsLoader(paths)
+            root = mock.Mock()
+            app_window = mock.Mock()  # stands in for a QQuickWindow (not a QWidget)
+            palette = SimpleNamespace(loader=loader, root=root, app_window=app_window, _on_loader_snapshot_ready=lambda s: None)
+            services = app.AppSettingsServices(palette)
+            picked = [r"D:\SFX\Impact.wav"]
+            with mock.patch.object(app.QtWidgets.QFileDialog, "getOpenFileNames", return_value=(picked, "Media")) as dlg:
+                result = services.pick_and_add_custom_favorites()
+            self.assertIsNone(dlg.call_args.args[0])
+            self.assertEqual(result, [{"name": "Impact", "mediaPath": r"D:\SFX\Impact.wav"}])
+            self.assertEqual(app.load_custom_favorites(paths.custom_favorites_file), result)
 
 
 class OldDialogsRemovedTests(unittest.TestCase):

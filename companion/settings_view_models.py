@@ -24,6 +24,15 @@ class SettingsServices(Protocol):
     def save_preferences(self, *, animations: bool, reconstruct_easing: bool) -> None: ...
     def startup_enabled(self) -> bool: ...
     def set_startup_enabled(self, enabled: bool) -> bool: ...  # False when Windows refused
+    def load_core_shortcuts(self) -> dict: ...               # {"paletteShortcut": str, "quitShortcut": str}
+    def save_core_shortcuts(self, *, palette_shortcut: str, quit_shortcut: str) -> tuple[bool, bool]: ...
+    def favorites_count(self) -> int: ...
+    def template_project_path(self) -> str: ...
+    def open_template_project(self) -> bool: ...
+    def open_template_folder(self) -> bool: ...
+    def custom_favorites(self) -> list[dict]: ...
+    def pick_and_add_custom_favorites(self) -> list[dict]: ...
+    def remove_custom_favorite(self, media_path: str) -> list[dict]: ...
     def translate(self, key: str, **kwargs) -> str: ...
     # Shortcuts
     def premiere_labels(self) -> list[dict]: ...           # [{"name", "labelIndex"}]
@@ -52,8 +61,16 @@ class GeneralSettingsViewModel(QtCore.QObject):
     languageChanged = QtCore.Signal()
     animationsChanged = QtCore.Signal()
     reconstructEasingChanged = QtCore.Signal()
+    nativePresetApplyChanged = QtCore.Signal()
     startWithWindowsChanged = QtCore.Signal()
     startupErrorChanged = QtCore.Signal()
+    coreShortcutsChanged = QtCore.Signal()
+    capturingChanged = QtCore.Signal()
+    shortcutErrorsChanged = QtCore.Signal()
+    favoritesChanged = QtCore.Signal()
+
+    DEFAULT_PALETTE_SHORTCUT = "Ctrl+Space"
+    DEFAULT_QUIT_SHORTCUT = "Ctrl+Q"
 
     def __init__(self, services: SettingsServices, parent=None):
         super().__init__(parent)
@@ -61,8 +78,18 @@ class GeneralSettingsViewModel(QtCore.QObject):
         self._language = ""
         self._animations = True
         self._reconstruct_easing = True
+        self._native_preset_apply = True
         self._start_with_windows = False
         self._startup_error = ""
+        self._palette_shortcut = self.DEFAULT_PALETTE_SHORTCUT
+        self._quit_shortcut = self.DEFAULT_QUIT_SHORTCUT
+        self._capturing_key = ""
+        self._palette_shortcut_error = ""
+        self._quit_shortcut_error = ""
+        self._favorites_count = 0
+        self._template_path = ""
+        self._favorites_error = ""
+        self._custom_favorites: list[dict] = []
         self.refresh()
 
     # --- properties -----------------------------------------------------------------
@@ -88,6 +115,10 @@ class GeneralSettingsViewModel(QtCore.QObject):
     def reconstructEasing(self) -> bool:
         return self._reconstruct_easing
 
+    @QtCore.Property(bool, notify=nativePresetApplyChanged)
+    def nativePresetApply(self) -> bool:
+        return self._native_preset_apply
+
     @QtCore.Property(bool, notify=startWithWindowsChanged)
     def startWithWindows(self) -> bool:
         return self._start_with_windows
@@ -95,6 +126,46 @@ class GeneralSettingsViewModel(QtCore.QObject):
     @QtCore.Property(str, notify=startupErrorChanged)
     def startupError(self) -> str:
         return self._startup_error
+
+    @QtCore.Property(str, notify=coreShortcutsChanged)
+    def paletteShortcut(self) -> str:
+        return self._palette_shortcut
+
+    @QtCore.Property(str, notify=coreShortcutsChanged)
+    def quitShortcut(self) -> str:
+        return self._quit_shortcut
+
+    @QtCore.Property(bool, notify=capturingChanged)
+    def capturing(self) -> bool:
+        return bool(self._capturing_key)
+
+    @QtCore.Property(str, notify=capturingChanged)
+    def capturingKey(self) -> str:
+        return self._capturing_key
+
+    @QtCore.Property(str, notify=shortcutErrorsChanged)
+    def paletteShortcutError(self) -> str:
+        return self._palette_shortcut_error
+
+    @QtCore.Property(str, notify=shortcutErrorsChanged)
+    def quitShortcutError(self) -> str:
+        return self._quit_shortcut_error
+
+    @QtCore.Property(str, notify=favoritesChanged)
+    def favoritesSummary(self) -> str:
+        return self._services.translate("settings_favorites_summary", count=self._favorites_count)
+
+    @QtCore.Property(bool, notify=favoritesChanged)
+    def templateAvailable(self) -> bool:
+        return bool(self._template_path)
+
+    @QtCore.Property(str, notify=favoritesChanged)
+    def favoritesError(self) -> str:
+        return self._favorites_error
+
+    @QtCore.Property("QVariantList", notify=favoritesChanged)
+    def customFavorites(self) -> list[dict]:
+        return [dict(entry) for entry in self._custom_favorites]
 
     # --- commands -------------------------------------------------------------------
 
@@ -106,8 +177,17 @@ class GeneralSettingsViewModel(QtCore.QObject):
         self._set("_animations", bool(prefs.get("animations", True)), self.animationsChanged)
         self._set("_reconstruct_easing", bool(prefs.get("reconstructEasing", True)),
                   self.reconstructEasingChanged)
+        self._set("_native_preset_apply", bool(prefs.get("nativePresetApply", True)),
+                  self.nativePresetApplyChanged)
         self._set("_start_with_windows", bool(self._services.startup_enabled()),
                   self.startWithWindowsChanged)
+        core = self._services.load_core_shortcuts()
+        self._set("_palette_shortcut", str(core.get("paletteShortcut") or self.DEFAULT_PALETTE_SHORTCUT),
+                  self.coreShortcutsChanged)
+        quit_val = core.get("quitShortcut", self.DEFAULT_QUIT_SHORTCUT)
+        self._set("_quit_shortcut", "" if quit_val is None else str(quit_val),
+                  self.coreShortcutsChanged)
+        self._refresh_favorites()
 
     @QtCore.Slot(str)
     def set_language(self, code: str) -> None:
@@ -116,19 +196,51 @@ class GeneralSettingsViewModel(QtCore.QObject):
         self._services.set_language(code)
         self._set("_language", code, self.languageChanged)
 
+    def _save_prefs(self, *, animations: bool, reconstruct_easing: bool, native_preset_apply: bool) -> None:
+        try:
+            self._services.save_preferences(
+                animations=animations,
+                reconstruct_easing=reconstruct_easing,
+                native_preset_apply=native_preset_apply,
+            )
+        except TypeError:
+            self._services.save_preferences(
+                animations=animations,
+                reconstruct_easing=reconstruct_easing,
+            )
+
     @QtCore.Slot(bool)
     def set_animations(self, on: bool) -> None:
         if bool(on) == self._animations:
             return
-        self._services.save_preferences(animations=bool(on), reconstruct_easing=self._reconstruct_easing)
+        self._save_prefs(
+            animations=bool(on),
+            reconstruct_easing=self._reconstruct_easing,
+            native_preset_apply=self._native_preset_apply,
+        )
         self._set("_animations", bool(on), self.animationsChanged)
 
     @QtCore.Slot(bool)
     def set_reconstruct_easing(self, on: bool) -> None:
         if bool(on) == self._reconstruct_easing:
             return
-        self._services.save_preferences(animations=self._animations, reconstruct_easing=bool(on))
+        self._save_prefs(
+            animations=self._animations,
+            reconstruct_easing=bool(on),
+            native_preset_apply=self._native_preset_apply,
+        )
         self._set("_reconstruct_easing", bool(on), self.reconstructEasingChanged)
+
+    @QtCore.Slot(bool)
+    def set_native_preset_apply(self, on: bool) -> None:
+        if bool(on) == self._native_preset_apply:
+            return
+        self._save_prefs(
+            animations=self._animations,
+            reconstruct_easing=self._reconstruct_easing,
+            native_preset_apply=bool(on),
+        )
+        self._set("_native_preset_apply", bool(on), self.nativePresetApplyChanged)
 
     @QtCore.Slot(bool)
     def set_start_with_windows(self, on: bool) -> None:
@@ -139,6 +251,125 @@ class GeneralSettingsViewModel(QtCore.QObject):
         self._set("_start_with_windows", state, self.startWithWindowsChanged)
         error = "" if allowed else self._services.translate("settings_startup_failed")
         self._set("_startup_error", error, self.startupErrorChanged)
+
+    @QtCore.Slot(str)
+    def begin_capture(self, which: str) -> None:
+        if which in {"palette", "quit"}:
+            self._set(f"_{which}_shortcut_error", "", self.shortcutErrorsChanged)
+            self._set("_capturing_key", which, self.capturingChanged)
+
+    @QtCore.Slot()
+    def cancel_capture(self) -> None:
+        self._set("_capturing_key", "", self.capturingChanged)
+
+    @QtCore.Slot()
+    def clear_quit_shortcut(self) -> None:
+        self._set("_quit_shortcut_error", "", self.shortcutErrorsChanged)
+        if self._quit_shortcut:
+            palette_refused, quit_refused = self._services.save_core_shortcuts(
+                palette_shortcut=self._palette_shortcut,
+                quit_shortcut="",
+            )
+            self._set("_quit_shortcut", "", self.coreShortcutsChanged)
+            self._apply_shortcut_save_errors(palette_refused, quit_refused)
+
+    @QtCore.Slot()
+    def reset_palette_shortcut(self) -> None:
+        self.assign_core_shortcut("palette", self.DEFAULT_PALETTE_SHORTCUT)
+
+    @QtCore.Slot(str, str)
+    def assign_core_shortcut(self, which: str, shortcut: str) -> None:
+        if which not in {"palette", "quit"}:
+            return
+        translate, parse = self._services.translate, self._services.parse_shortcut
+        error_attr = f"_{which}_shortcut_error"
+        self._set(error_attr, "", self.shortcutErrorsChanged)
+        if which == "quit" and not shortcut:
+            self.clear_quit_shortcut()
+            return
+        parsed = parse(shortcut) if shortcut else None
+        if parsed is None:
+            self._set(error_attr, translate("shortcuts_invalid"), self.shortcutErrorsChanged)
+            return
+        other_combo = self._quit_shortcut if which == "palette" else self._palette_shortcut
+        if other_combo and parse(other_combo) == parsed:
+            self._set(error_attr, translate("settings_shortcut_conflict", shortcut=shortcut),
+                      self.shortcutErrorsChanged)
+            return
+        custom_owner = next(
+            (entry.get("name") or shortcut for entry in self._services.hotkey_entries()
+             if parse(entry.get("shortcut", "")) == parsed),
+            None,
+        )
+        if custom_owner is not None:
+            self._set(error_attr, translate("shortcuts_duplicate", shortcut=shortcut, name=custom_owner),
+                      self.shortcutErrorsChanged)
+            return
+        new_palette = shortcut if which == "palette" else self._palette_shortcut
+        new_quit = shortcut if which == "quit" else self._quit_shortcut
+        palette_refused, quit_refused = self._services.save_core_shortcuts(
+            palette_shortcut=new_palette,
+            quit_shortcut=new_quit,
+        )
+        self._set("_palette_shortcut", new_palette, self.coreShortcutsChanged)
+        self._set("_quit_shortcut", new_quit, self.coreShortcutsChanged)
+        self._apply_shortcut_save_errors(palette_refused, quit_refused)
+
+    def _apply_shortcut_save_errors(self, palette_refused: bool, quit_refused: bool) -> None:
+        msg = self._services.translate("shortcuts_register_failed")
+        self._set("_palette_shortcut_error", msg if palette_refused else "", self.shortcutErrorsChanged)
+        self._set("_quit_shortcut_error", msg if quit_refused else "", self.shortcutErrorsChanged)
+
+    def handle_key(self, vk: int, *, ctrl: bool, alt: bool, shift: bool, win: bool) -> None:
+        which = self._capturing_key
+        if not which:
+            return
+        plain = not (ctrl or alt or shift or win)
+        if plain and vk == VK_ESCAPE:
+            self._set("_capturing_key", "", self.capturingChanged)
+        elif plain and vk in (VK_BACK, VK_DELETE):
+            self._set("_capturing_key", "", self.capturingChanged)
+            if which == "quit":
+                self.clear_quit_shortcut()
+            else:
+                self.reset_palette_shortcut()
+        elif vk not in MODIFIER_VKS:
+            self._set("_capturing_key", "", self.capturingChanged)
+            self.assign_core_shortcut(which, shortcut_text(vk, ctrl=ctrl, alt=alt, shift=shift, win=win) or "")
+
+    def _refresh_favorites(self) -> None:
+        self._favorites_count = int(self._services.favorites_count())
+        self._template_path = str(self._services.template_project_path() or "")
+        self._custom_favorites = [dict(entry) for entry in self._services.custom_favorites()]
+        self.favoritesChanged.emit()
+
+    @QtCore.Slot()
+    def open_template_project(self) -> None:
+        ok = self._services.open_template_project()
+        self._favorites_error = "" if ok else self._services.translate("settings_favorites_template_missing")
+        self.favoritesChanged.emit()
+
+    @QtCore.Slot()
+    def open_template_folder(self) -> None:
+        ok = self._services.open_template_folder()
+        self._favorites_error = "" if ok else self._services.translate("settings_favorites_template_missing")
+        self.favoritesChanged.emit()
+
+    @QtCore.Slot()
+    def add_custom_favorite(self) -> None:
+        self._favorites_error = ""
+        updated = self._services.pick_and_add_custom_favorites()
+        self._custom_favorites = [dict(entry) for entry in updated]
+        self._favorites_count = int(self._services.favorites_count())
+        self.favoritesChanged.emit()
+
+    @QtCore.Slot(str)
+    def remove_custom_favorite(self, media_path: str) -> None:
+        self._favorites_error = ""
+        updated = self._services.remove_custom_favorite(media_path)
+        self._custom_favorites = [dict(entry) for entry in updated]
+        self._favorites_count = int(self._services.favorites_count())
+        self.favoritesChanged.emit()
 
     def _set(self, attribute: str, value, signal) -> None:
         if getattr(self, attribute) != value:
@@ -355,10 +586,15 @@ class ShortcutsViewModel(QtCore.QObject):
         self._errors = {}
         self._refused &= set(self._assignments)
         self._premiere = services.premiere_shortcut_conflicts()
-        self._reserved = {
-            services.parse_shortcut("Ctrl+Space"): translate("shortcuts_reserved_palette"),
-            services.parse_shortcut("Ctrl+Q"): translate("shortcuts_reserved_quit"),
-        }
+        core = services.load_core_shortcuts()
+        reserved: dict = {}
+        palette_sc = str(core.get("paletteShortcut") or "").strip()
+        quit_sc = str(core.get("quitShortcut") or "").strip()
+        if palette_sc and services.parse_shortcut(palette_sc) is not None:
+            reserved[services.parse_shortcut(palette_sc)] = translate("shortcuts_reserved_palette")
+        if quit_sc and services.parse_shortcut(quit_sc) is not None:
+            reserved[services.parse_shortcut(quit_sc)] = translate("shortcuts_reserved_quit")
+        self._reserved = reserved
         labels: dict[str, str] = {}
         for item in catalog:
             labels.setdefault(item["category"], item["label"])

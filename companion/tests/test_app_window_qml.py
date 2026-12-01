@@ -29,7 +29,7 @@ class AppWindowShellTests(unittest.TestCase):
         self.host.load()
         self.window = self.host.load_app_window(self.context())
         from shortcut_keys import install_shortcut_capture
-        install_shortcut_capture(self.window, self.shortcuts)
+        install_shortcut_capture(self.window, self.general, self.shortcuts)
         self.window.show()
         self._settle()
 
@@ -147,6 +147,29 @@ class GeneralSectionTests(AppWindowShellTests):
         self.general.refresh()
         self._settle(0.05)
         self.assertEqual(select.property("currentIndex"), 1)
+
+    def test_core_shortcuts_capture_and_quit_disable_work_live(self):
+        from PySide6 import QtTest
+        self._click("paletteShortcutCell")
+        self.assertTrue(self.general.capturing)
+        self.assertEqual(self.general.capturingKey, "palette")
+        QtTest.QTest.keyClick(self.window, QtCore.Qt.Key.Key_F13, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self._settle(0.05)
+        self.assertFalse(self.general.capturing)
+        self.assertEqual(self.general.paletteShortcut, "Ctrl+F13")
+
+        self._click("quitShortcutClear")
+        self.assertEqual(self.general.quitShortcut, "")
+        self.assertTrue(self._find("quitShortcutDisabled").isVisible())
+
+    def test_favorites_buttons_trigger_template_and_media_actions(self):
+        self._click("openTemplateButton")
+        self._click("openTemplateFolderButton")
+        self._click("addFavoriteMediaButton")
+        self.assertEqual(
+            self.services.calls,
+            [("open_template_project",), ("open_template_folder",), ("pick_and_add_custom_favorites",)],
+        )
 
 
 class ShortcutsSectionTests(AppWindowShellTests):

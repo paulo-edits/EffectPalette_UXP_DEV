@@ -3,6 +3,7 @@ Premiere Pro FX.palette
 Atalho: Ctrl+Espaco - abre a paleta de efeitos
 """
 
+import copy
 import ctypes
 import json
 import os
@@ -26,6 +27,8 @@ except ImportError:
 import app_log
 from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
+import premiere_kys
+from premiere_kys import LABEL_COLOR_COUNT, PremiereCommandShortcut, REQUIRED_PREMIERE_COMMANDS
 from qml_host import QmlPaletteHost
 from window_control import PaletteWindowController, QuickWindowAdapter, ShadowMarginPassThrough
 import premiere_names
@@ -34,6 +37,12 @@ from settings_view_models import (AliasesViewModel, DiagnosticsViewModel, Genera
                                   ShortcutsViewModel)
 from shortcut_keys import install_shortcut_capture
 from window_chrome import ChromeMetrics, WindowChrome
+
+try:
+    from native_preset_apply import NativePresetApplicator, warmup_preset_cache
+except Exception:
+    NativePresetApplicator = None
+    warmup_preset_cache = None
 
 try:
     from pynput import keyboard
@@ -98,26 +107,44 @@ try:
         UXP_EFFECTS_FILE,
         UXP_PROJECT_ITEMS_FILE,
         UXP_PRESETS_FILE,
+        UXP_CUSTOM_FAVORITES_FILE,
         RECONSTRUCT_EASING_DEFAULT,
         TRANSPORT_PORT,
+        find_all_prfpset_dirs,
         timeout_seconds_for_effect,
     )
     HAS_UXP_ADAPTER = HAS_QT
-except Exception:
+except Exception as _uxp_import_error:
+    app_log.log_exception("Failed to import uxp_execution_adapter", _uxp_import_error)
+    print(f"[Aviso] Falha ao importar uxp_execution_adapter: {_uxp_import_error}")
     PremiereUxpExecutionAdapter = None
-    UXP_TRANSITIONS_FILE = Path(__file__).resolve().parent / "data" / "uxp_video_transitions.json"
-    UXP_FAVORITES_FILE = Path(__file__).resolve().parent / "data" / "uxp_favorites.json"
-    UXP_EFFECTS_FILE = Path(__file__).resolve().parent / "data" / "uxp_effects.json"
+    _data_override = os.environ.get("FX_PALETTE_DATA_DIR", "").strip()
+    if _data_override:
+        _fallback_data_dir = Path(_data_override)
+    elif getattr(sys, "frozen", False):
+        _fallback_data_dir = Path(sys.executable).resolve().parent / "data"
+    else:
+        _fallback_data_dir = Path(__file__).resolve().parent / "data"
+    UXP_TRANSITIONS_FILE = _fallback_data_dir / "uxp_video_transitions.json"
+    UXP_FAVORITES_FILE = _fallback_data_dir / "uxp_favorites.json"
+    UXP_EFFECTS_FILE = _fallback_data_dir / "uxp_effects.json"
     RECONSTRUCT_EASING_DEFAULT = True
     TRANSPORT_PORT = 58756
+
+    def find_all_prfpset_dirs() -> list[Path]:
+        return []
 
     def timeout_seconds_for_effect(effect: dict) -> float:
         # Mirrors uxp_execution_adapter's table; only reached if that module failed to import,
         # in which case every action already fails closed through _UnavailableExecutionAdapter.
-        return {"generic_item": 45.0, "preset": 30.0}.get((effect or {}).get("type"), 5.0)
+        return {
+            "generic_item": 45.0, "preset": 30.0, "favorite_item": 30.0,
+            "timeline_action": 20.0, "project_item": 10.0,
+        }.get((effect or {}).get("type"), 5.0)
 
-    UXP_PROJECT_ITEMS_FILE = Path(__file__).resolve().parent / "data" / "uxp_project_items.json"
-    UXP_PRESETS_FILE = Path(__file__).resolve().parent / "data" / "uxp_presets.json"
+    UXP_PROJECT_ITEMS_FILE = _fallback_data_dir / "uxp_project_items.json"
+    UXP_PRESETS_FILE = _fallback_data_dir / "uxp_presets.json"
+    UXP_CUSTOM_FAVORITES_FILE = _fallback_data_dir / "custom_favorites.json"
     HAS_UXP_ADAPTER = False
 
 
@@ -130,7 +157,6 @@ def get_app_dir() -> Path:
 
 
 BASE_DIR = get_app_dir()
-APP_DIR = BASE_DIR
 ASSETS_DIR = BASE_DIR / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"
 
@@ -139,9 +165,8 @@ FONTS_DIR = ASSETS_DIR / "fonts"
 DATA_DIR = UXP_EFFECTS_FILE.parent
 GOOGLE_SANS_FLEX_REGULAR = FONTS_DIR / "GoogleSansFlex-Regular.ttf"
 GOOGLE_SANS_FLEX_MEDIUM = FONTS_DIR / "GoogleSansFlex-Medium.ttf"
-# One mark for the taskbar, Alt-Tab, every window and the tray. The .ico is the installer's
-# and the exe's; the .png is Qt's and pystray's.
-APP_ICON_ICO = ASSETS_DIR / "fx_palette.ico"
+# One mark for the taskbar, Alt-Tab, every window and the tray (Qt and pystray; the .ico is used
+# by the installer and PyInstaller spec).
 APP_ICON_PNG = ASSETS_DIR / "fx_palette.png"
 
 # ─── Language / i18n ──────────────────────────────────────────────────────────
@@ -149,19 +174,44 @@ APP_ICON_PNG = ASSETS_DIR / "fx_palette.png"
 SETTINGS_FILE = APPDATA / "Adobe" / "CEP" / "extensions" / "EffectPalette" / "settings.json"
 SUPPORTED_LANGUAGES = ("en", "pt")
 DEFAULT_NEST_BIN = "Nested Clips"
-DEFAULT_APP_PREFERENCES = {"animations": True, "reconstructEasing": True}
+DEFAULT_PALETTE_SHORTCUT = "Ctrl+Space"
+DEFAULT_QUIT_SHORTCUT = "Ctrl+Q"
+PRFSET_RELOAD_COALESCE_MS = 1200
+DEFAULT_APP_PREFERENCES = {
+    "animations": True,
+    "reconstructEasing": True,
+    "nativePresetApply": True,
+}
+
+
+_settings_cache: tuple[Path, int | None, int | None, dict] | None = None
 
 
 def _load_settings_data() -> dict:
+    global _settings_cache
+    try:
+        stat = SETTINGS_FILE.stat()
+        key = (SETTINGS_FILE, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = (SETTINGS_FILE, None, None)
+    if _settings_cache is not None and _settings_cache[:3] == key:
+        return copy.deepcopy(_settings_cache[3])
+    if key[1] is None:
+        _settings_cache = (*key, {})
+        return {}
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as file_obj:
             data = json.load(file_obj)
-        return data if isinstance(data, dict) else {}
+        parsed = data if isinstance(data, dict) else {}
     except Exception:
-        return {}
+        parsed = {}
+    _settings_cache = (*key, copy.deepcopy(parsed))
+    return parsed
 
 
 def _save_settings_data(data: dict) -> None:
+    global _settings_cache
+    _settings_cache = None
     try:
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         write_safe(SETTINGS_FILE, json.dumps(data, indent=2, ensure_ascii=False))
@@ -187,16 +237,62 @@ def load_app_preferences() -> dict:
     return {
         "animations": raw.get("animations", DEFAULT_APP_PREFERENCES["animations"]) is not False,
         "reconstructEasing": raw.get("reconstructEasing", DEFAULT_APP_PREFERENCES["reconstructEasing"]) is not False,
+        "nativePresetApply": raw.get("nativePresetApply", DEFAULT_APP_PREFERENCES["nativePresetApply"]) is not False,
     }
 
 
-def save_app_preferences(*, animations: bool, reconstruct_easing: bool) -> None:
+def save_app_preferences(
+    *,
+    animations: bool,
+    reconstruct_easing: bool,
+    native_preset_apply: bool | None = None,
+) -> None:
     data = _load_settings_data()
     raw = data.get("app", {})
     if not isinstance(raw, dict):
         raw = {}
     raw["animations"] = bool(animations)
     raw["reconstructEasing"] = bool(reconstruct_easing)
+    if native_preset_apply is not None:
+        raw["nativePresetApply"] = bool(native_preset_apply)
+    data["app"] = raw
+    _save_settings_data(data)
+
+
+def load_core_shortcuts() -> dict[str, str]:
+    raw = _load_settings_data().get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    palette_sc = str(raw.get("paletteShortcut") or "").strip()
+    if not palette_sc or parse_hotkey_shortcut(palette_sc) is None:
+        palette_sc = DEFAULT_PALETTE_SHORTCUT
+    if "quitShortcut" in raw:
+        quit_raw = "" if raw.get("quitShortcut") is None else str(raw.get("quitShortcut")).strip()
+        if quit_raw == "":
+            quit_sc = ""
+        elif parse_hotkey_shortcut(quit_raw) is not None:
+            quit_sc = quit_raw
+        else:
+            quit_sc = DEFAULT_QUIT_SHORTCUT
+    else:
+        quit_sc = DEFAULT_QUIT_SHORTCUT
+    return {"paletteShortcut": palette_sc, "quitShortcut": quit_sc}
+
+
+def save_core_shortcuts(*, palette_shortcut: str, quit_shortcut: str) -> None:
+    data = _load_settings_data()
+    raw = data.get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    palette_clean = str(palette_shortcut or "").strip()
+    raw["paletteShortcut"] = palette_clean if palette_clean and parse_hotkey_shortcut(palette_clean) else DEFAULT_PALETTE_SHORTCUT
+    quit_clean = "" if quit_shortcut is None else str(quit_shortcut).strip()
+    if quit_clean == "":
+        raw["quitShortcut"] = ""
+    elif parse_hotkey_shortcut(quit_clean) is not None:
+        raw["quitShortcut"] = quit_clean
+    else:
+        raw["quitShortcut"] = DEFAULT_QUIT_SHORTCUT
     data["app"] = raw
     _save_settings_data(data)
 
@@ -349,14 +445,19 @@ STRINGS: dict[str, dict[str, str]] = {
                              "pt": "Nomes curtos para efeitos, presets, labels e ações."},
     "section_diagnostics_desc": {"en": "Checks that FX.palette can reach Premiere, and fixes for what it can't.",
                                  "pt": "Verifica se o FX.palette alcança o Premiere, e como corrigir o que falhar."},
-    "section_coming_soon": {"en": "This section arrives in a later step.", "pt": "Esta seção chega em uma próxima etapa."},
     "settings_language": {"en": "Language", "pt": "Idioma"},
     "settings_animations": {"en": "Interface animations", "pt": "Animações da interface"},
     "settings_animations_hint": {"en": "Slides, fades and the moving selection",
                                  "pt": "Deslizes, esmaecimentos e a seleção que se move"},
+    "settings_native_preset_apply": {"en": "Apply presets natively (exact curves & plugins)",
+                                     "pt": "Aplicar presets nativamente (curvas e plugins exatos)"},
+    "settings_native_preset_apply_hint": {"en": "Uses Premiere's Paste Attributes for exact Bezier curves and third-party plugins",
+                                          "pt": "Usa o Colar Atributos do Premiere com curvas Bezier exatas e plugins de terceiros"},
     "settings_easing": {"en": "Reconstruct preset easing", "pt": "Recriar o easing dos presets"},
     "settings_easing_hint": {"en": "More faithful keyframe curves, slightly slower",
                              "pt": "Curvas de keyframe mais fiéis, um pouco mais lento"},
+    "status_no_selected_clips": {"en": "Select at least one clip in the Timeline",
+                                 "pt": "Selecione pelo menos um clipe na Timeline"},
     "settings_startup": {"en": "Start with Windows", "pt": "Iniciar com o Windows"},
     "settings_startup_failed": {"en": "Windows didn't allow this change.",
                                 "pt": "O Windows não permitiu esta mudança."},
@@ -364,6 +465,29 @@ STRINGS: dict[str, dict[str, str]] = {
     "settings_palette_shortcut_hint": {"en": "Global shortcut, works over Premiere",
                                        "pt": "Atalho global, funciona sobre o Premiere"},
     "settings_quit_shortcut": {"en": "Quit FX.palette", "pt": "Encerrar o FX.palette"},
+    "settings_quit_shortcut_hint": {"en": "Global shortcut (press Backspace to disable)",
+                                    "pt": "Atalho global (pressione Backspace para desativar)"},
+    "settings_shortcut_disabled": {"en": "Disabled", "pt": "Desativado"},
+    "settings_shortcut_reset": {"en": "Reset to default", "pt": "Restaurar padrão"},
+    "settings_shortcut_conflict": {"en": "{shortcut} is already in use.",
+                                   "pt": "{shortcut} já está em uso."},
+    "settings_favorites_template": {"en": "Premiere favorites template",
+                                    "pt": "Projeto de favoritos do Premiere"},
+    "settings_favorites_template_hint": {"en": "Drag items into FX.palette_Favorites inside this project",
+                                         "pt": "Arraste itens para a pasta FX.palette_Favorites dentro deste projeto"},
+    "settings_favorites_open_template": {"en": "Open template", "pt": "Abrir template"},
+    "settings_favorites_template_missing": {"en": "Template project not found. Open Premiere with the plugin loaded first.",
+                                            "pt": "Projeto template não encontrado. Abra o Premiere com o plugin carregado primeiro."},
+    "settings_favorites_summary": {"en": "{count} favorite(s) loaded", "pt": "{count} favorito(s) carregado(s)"},
+    "settings_favorites_media": {"en": "Quick media favorites", "pt": "Mídias rápidas nos favoritos"},
+    "settings_favorites_media_hint": {"en": "Local files available without opening the template project",
+                                      "pt": "Arquivos locais disponíveis sem precisar abrir o projeto template"},
+    "settings_favorites_add_media": {"en": "Add media…", "pt": "Adicionar mídia…"},
+    "settings_favorites_dialog_title": {"en": "Choose favorite media files", "pt": "Escolher mídias favoritas"},
+    "transition_modifiers_hint": {"en": "Enter: Start · Shift: End · Ctrl: Both",
+                                  "pt": "Enter: Início · Shift: Fim · Ctrl: Ambos"},
+    "transition_pos_end": {"en": "End", "pt": "Fim"},
+    "transition_pos_both": {"en": "Both", "pt": "Ambos"},
     "shortcut_action_open_palette": {"en": "Open FX.palette", "pt": "Abrir FX.palette"},
     "shortcut_action_nest": {"en": "Create nested sequence", "pt": "Criar sequência aninhada"},
     "shortcuts_cat_fxpalette": {"en": "FX.palette", "pt": "FX.palette"},
@@ -431,6 +555,22 @@ STRINGS: dict[str, dict[str, str]] = {
     "diag_uxp_transport_fix": {"en": "Load the FX.palette plugin in Premiere (UDT: Load & Watch).", "pt": "Carregue o plugin FX.palette no Premiere (UDT: Load & Watch)."},
     "diag_shortcut_profile": {"en": "Premiere shortcut profile", "pt": "Perfil de atalhos do Premiere"},
     "diag_shortcut_profile_fix": {"en": "Open Premiere and save a keyboard shortcut profile.", "pt": "Abra o Premiere e salve um perfil de atalhos."},
+    "diag_premiere_bindings": {"en": "Premiere bindings (Nest, Labels, Add Tracks)",
+                               "pt": "Atalhos internos do Premiere (Nest, Labels, Add Tracks)"},
+    "diag_bindings_details": {"en": "{bound}/{total} commands bound", "pt": "{bound}/{total} comandos vinculados"},
+    "diag_premiere_bindings_fix": {"en": "Click \"Configure shortcuts\" to bind them automatically (Premiere must be closed).",
+                                   "pt": "Clique em \"Configurar atalhos\" para vincular automaticamente (o Premiere precisa estar fechado)."},
+    "diag_action_configure_premiere_bindings": {"en": "Configure shortcuts", "pt": "Configurar atalhos"},
+    "diag_bindings_configured": {"en": "Configured {added} shortcut(s) in {profile}. Reopen Premiere to use them.",
+                                 "pt": "{added} atalho(s) configurado(s) em {profile}. Reabra o Premiere para usar."},
+    "diag_bindings_already_ok": {"en": "All shortcuts are already configured.",
+                                 "pt": "Todos os atalhos já estão configurados."},
+    "diag_bindings_waiting_close": {"en": "Premiere is open. Close Premiere — shortcuts will be configured automatically.",
+                                    "pt": "O Premiere está aberto. Feche o Premiere — os atalhos serão configurados automaticamente."},
+    "diag_bindings_no_profile": {"en": "No Premiere keyboard profile found. Open Premiere > Edit > Keyboard Shortcuts, click OK once, then try again.",
+                                 "pt": "Nenhum perfil de atalhos encontrado. Abra o Premiere > Editar > Atalhos de Teclado, clique em OK uma vez e tente de novo."},
+    "diag_bindings_failed": {"en": "Could not update the keyboard profile: {error}",
+                             "pt": "Não foi possível atualizar o perfil de atalhos: {error}"},
     "diag_global_shortcuts": {"en": "Shortcuts", "pt": "Atalhos"},
     "diag_shortcuts_details": {"en": "{count} custom · {refused} refused by Windows", "pt": "{count} personalizados · {refused} recusados pelo Windows"},
     "diag_global_shortcuts_fix": {"en": "Review the shortcuts marked in red.", "pt": "Revise os atalhos marcados em vermelho."},
@@ -466,82 +606,66 @@ STRINGS: dict[str, dict[str, str]] = {
     "type_action": {"en": "Action", "pt": "Ação"},
     "type_favorite": {"en": "Favorite", "pt": "Favorito"},
     # Status / apply flow
-    "status_requesting_refresh": {"en": "Requesting update from Premiere...", "pt": "Solicitando atualizacao ao Premiere..."},
-    "status_no_response": {"en": "Premiere did not respond", "pt": "Premiere nao respondeu"},
+    "status_requesting_refresh": {"en": "Requesting update from Premiere...", "pt": "Solicitando atualização ao Premiere..."},
+    "status_no_response": {"en": "Premiere did not respond", "pt": "Premiere não respondeu"},
     "status_applied": {"en": "[Applied] {name}", "pt": "[Aplicado] {name}"},
     "status_applied_partial": {"en": "[Applied] {name} — without: {skipped}",
                                "pt": "[Aplicado] {name} — sem: {skipped}"},
+    "status_applied_cut": {"en": "[Applied] {name} — animation cut at the end of the clip",
+                           "pt": "[Aplicado] {name} — animação cortada no fim do clipe"},
+    "status_cut_note": {"en": "animation cut at the end of the clip", "pt": "animação cortada no fim do clipe"},
     "status_send_failed": {"en": "Failed to send command", "pt": "Falha ao enviar comando"},
     "status_creating_track": {"en": "Creating track...", "pt": "Criando track..."},
-    "status_apply_cancelled": {"en": "Application cancelled", "pt": "Aplicacao cancelada"},
+    "status_apply_cancelled": {"en": "Application cancelled", "pt": "Aplicação cancelada"},
     "status_no_results": {"en": "0 results", "pt": "0 resultados"},
     "status_results_count": {"en": "{visible}/{total} results", "pt": "{visible}/{total} resultados"},
-    "status_shortcut_unavailable": {"en": "Nest has no keyboard shortcut in Premiere", "pt": "Nest nao possui atalho configurado no Premiere"},
-    "status_premiere_window_unavailable": {"en": "Premiere window unavailable", "pt": "Janela do Premiere indisponivel"},
-    "status_label_shortcut_unavailable": {"en": "Label shortcut unavailable", "pt": "Atalho de label indisponivel"},
+    "status_shortcut_unavailable": {"en": "Nest has no keyboard shortcut in Premiere", "pt": "Nest não possui atalho configurado no Premiere"},
+    "status_premiere_window_unavailable": {"en": "Premiere window unavailable", "pt": "Janela do Premiere indisponível"},
+    "status_label_shortcut_unavailable": {"en": "Label shortcut not configured — open Settings > Diagnostics to fix in 1 click",
+                                          "pt": "Atalho de label não configurado — abra Configurações > Diagnóstico para corrigir"},
     "label_select_group": {"en": "Select current label group", "pt": "Selecionar grupo da label atual"},
     "label_select_group_desc": {"en": "Select every timeline clip with the same label as the selected clip", "pt": "Seleciona todos os clipes da timeline com a mesma label do clipe selecionado"},
     "no_results_helper": {"en": "No results", "pt": "Nenhum resultado"},
     "action_applying": {"en": "Applying", "pt": "Aplicando"},
     "action_applying_preset": {"en": "Applying preset", "pt": "Aplicando preset"},
-    "action_applying_transition": {"en": "Applying transition", "pt": "Aplicando transicao"},
+    "action_applying_transition": {"en": "Applying transition", "pt": "Aplicando transição"},
     "action_inserting": {"en": "Inserting", "pt": "Inserindo"},
     "action_executing": {"en": "Executing", "pt": "Executando"},
-    # Transition placement dialog
-    "transition_dialog_title": {"en": "Transition position", "pt": "Posicao da transicao"},
-    "transition_dialog_question": {"en": "Where do you want to apply the transition?", "pt": "Onde voce quer aplicar a transicao?"},
-    "transition_dialog_auto_desc": {
-        "en": "Automatic uses Premiere's current behavior: between two clips when there's a cut, or at the end of the clip when that makes sense.",
-        "pt": "Automatico usa o comportamento atual do Premiere: entre dois clips quando houver corte, ou no fim do clip quando fizer sentido.",
-    },
-    "transition_dialog_start": {"en": "Start", "pt": "Inicio"},
-    "transition_dialog_end": {"en": "End", "pt": "Fim"},
-    "transition_dialog_auto": {"en": "Automatic", "pt": "Automatico"},
     # System tray menu
     "tray_open_palette": {"en": "Open palette", "pt": "Abrir paleta"},
     "tray_toggle_palette": {"en": "Show/Hide palette", "pt": "Mostrar/Ocultar paleta"},
     "tray_edit_hotkeys": {"en": "Edit custom shortcuts", "pt": "Editar atalhos personalizados"},
     "tray_settings": {"en": "Settings", "pt": "Configurações"},
     "tray_language": {"en": "Language", "pt": "Idioma"},
-    "tray_language_en": {"en": "English", "pt": "Ingles"},
+    "tray_language_en": {"en": "English", "pt": "Inglês"},
     # Inline Nest configuration
-    "nest_dialog_title": {"en": "Create Nest", "pt": "Criar Nest"},
     "timeline_action_nest": {"en": "Nest clips", "pt": "Aninhar clipes"},
-    "nest_dialog_question": {"en": "Create a nested sequence", "pt": "Criar sequencia aninhada"},
-    "nest_mode_label": {"en": "Method", "pt": "Metodo"},
-    "nest_mode_auto": {"en": "Automatic", "pt": "Automatico"},
-    "nest_mode_premiere": {"en": "Premiere", "pt": "Premiere"},
-    "nest_mode_api": {"en": "Extension API", "pt": "API da extensao"},
-    "nest_mode_auto_desc": {
-        "en": "Chooses Premiere for simple selections and the API when audio should be collapsed to one track.",
-        "pt": "Usa o Premiere em selecoes simples e a API quando o audio deve ser unido em uma faixa.",
-    },
-    "nest_mode_premiere_desc": {
-        "en": "Uses Premiere's native Nest command and automatically confirms its naming window.",
-        "pt": "Usa o comando Nest nativo e confirma automaticamente a janela de nome.",
-    },
-    "nest_mode_api_desc": {
-        "en": "Creates a subsequence directly and collapses the result to one video and one audio track.",
-        "pt": "Cria a subsequencia diretamente e une o resultado em uma faixa de video e uma de audio.",
-    },
-    "nest_name_label": {"en": "Sequence name (optional)", "pt": "Nome da sequencia (opcional)"},
+    "nest_dialog_question": {"en": "Create a nested sequence", "pt": "Criar sequência aninhada"},
+    "nest_name_label": {"en": "Sequence name (optional)", "pt": "Nome da sequência (opcional)"},
     "nest_name_hint": {"en": "Empty generates FXN-001, FXN-002...", "pt": "Vazio gera FXN-001, FXN-002..."},
     "nest_cancel": {"en": "Cancel", "pt": "Cancelar"},
     "nest_confirm": {"en": "Create Nest", "pt": "Criar Nest"},
-    "tray_language_pt": {"en": "Portuguese", "pt": "Portugues"},
+    "tray_language_pt": {"en": "Portuguese", "pt": "Português"},
     "tray_quit": {"en": "Quit", "pt": "Sair"},
     # Bridge failure labels
-    "bridge_error_no_selection": {"en": "No selection available", "pt": "Nenhuma selecao disponivel"},
-    "bridge_error_no_sequence": {"en": "No active sequence", "pt": "Nenhuma sequencia ativa"},
-    "bridge_error_not_found": {"en": "Item not found", "pt": "Item nao encontrado"},
-    "bridge_error_not_inserted": {"en": "Item not inserted", "pt": "Item nao inserido"},
+    "bridge_error_no_selection": {"en": "No selection available", "pt": "Nenhuma seleção disponível"},
+    "bridge_error_no_sequence": {"en": "No active sequence", "pt": "Nenhuma sequência ativa"},
+    "bridge_error_not_found": {"en": "Item not found", "pt": "Item não encontrado"},
+    "bridge_error_not_inserted": {"en": "Item not inserted", "pt": "Item não inserido"},
     "bridge_error_template_missing": {"en": "Missing template", "pt": "Template ausente"},
     "bridge_error_create_failed": {"en": "Failed to create item", "pt": "Falha ao criar item"},
-    "bridge_error_not_supported": {"en": "Unsupported item", "pt": "Item nao suportado"},
-    "bridge_error_command_unavailable": {"en": "Premiere command unavailable", "pt": "Comando indisponivel no Premiere"},
-    "bridge_error_api_unavailable": {"en": "Premiere subsequence API unavailable", "pt": "API de subsequencia indisponivel no Premiere"},
-    "bridge_error_unsafe_overlap": {"en": "Unselected clips overlap the destination track", "pt": "Ha clipes nao selecionados na faixa de destino"},
+    "bridge_error_not_supported": {"en": "Unsupported item", "pt": "Item não suportado"},
+    "bridge_error_command_unavailable": {"en": "Premiere command unavailable", "pt": "Comando indisponível no Premiere"},
+    "bridge_error_api_unavailable": {"en": "Premiere subsequence API unavailable", "pt": "API de subsequência indisponível no Premiere"},
+    "bridge_error_unsafe_overlap": {"en": "Unselected clips overlap the destination track", "pt": "Há clipes não selecionados na faixa de destino"},
     "bridge_error_generic": {"en": "Failed to apply", "pt": "Falha ao aplicar"},
+    # Statuses the companion itself produces (never a plugin-side code)
+    "apply_error_not_connected": {"en": "The FX.palette plugin is not connected to Premiere",
+                                  "pt": "O plugin FX.palette não está conectado ao Premiere"},
+    "apply_error_identity_mismatch": {"en": "Premiere applied a different effect than requested; check the clip",
+                                      "pt": "O Premiere aplicou um efeito diferente do pedido; verifique o clipe"},
+    "apply_error_catalog_not_ready": {"en": "Still loading the effect catalog from Premiere",
+                                      "pt": "Ainda carregando o catálogo de efeitos do Premiere"},
 }
 
 
@@ -560,9 +684,9 @@ def tr(key: str, **kwargs) -> str:
 
 CATEGORY_DISPLAY_LABELS: dict[str, dict[str, str]] = {
     "Todos": {"en": "All", "pt": "Todos"},
-    "Video": {"en": "Video", "pt": "Video"},
-    "Audio": {"en": "Audio", "pt": "Audio"},
-    "Transicoes": {"en": "Transitions", "pt": "Transicoes"},
+    "Video": {"en": "Video", "pt": "Vídeo"},
+    "Audio": {"en": "Audio", "pt": "Áudio"},
+    "Transicoes": {"en": "Transitions", "pt": "Transições"},
     "Presets": {"en": "Presets", "pt": "Presets"},
     "Projeto": {"en": "Project", "pt": "Projeto"},
     "Favoritos": {"en": "Favorites", "pt": "Favoritos"},
@@ -576,7 +700,7 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
-APP_VERSION = "0.55.0"  # kept equal to manifest.json by test_app.AppVersionTests
+APP_VERSION = "0.56.0"  # kept equal to manifest.json by test_app.AppVersionTests
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -596,12 +720,9 @@ VK_SPACE = 0x20
 VK_Q = 0x51
 RESULT_LIMIT = 150
 RELOAD_COALESCE_MS = 80
-WIDTH_MEASURE_SAMPLE = 12
 RESULTS_EXPANDED_HEIGHT = 394
 OPEN_ANIMATION_MS = 140
 CLOSE_ANIMATION_MS = 110
-QT_INITIAL_RENDER_ROWS = 16
-QT_RENDER_CHUNK_ROWS = 48
 FIXED_SEARCH_WINDOW_WIDTH = 760
 POINTER_WINDOW_MARGIN = 12
 POINTER_VERTICAL_GAP = 18
@@ -617,19 +738,18 @@ APPLY_STATUS_POLL_MS = 60
 # unreachable for as long as this module kept its own parallel copy of them.
 APPLY_STATUS_TIMEOUT_GRACE_MS = 2000
 APPLY_SUCCESS_CLOSE_DELAY_MS = 300
-# Long enough to read which settings a preset could not reproduce before the palette closes.
-APPLY_PARTIAL_CLOSE_DELAY_MS = 4000
 
 
 def apply_status_timeout_ms(effect: dict) -> float:
     return timeout_seconds_for_effect(effect) * 1000.0 + APPLY_STATUS_TIMEOUT_GRACE_MS
-SEARCH_FONT_SIZE = 14
 
 WATCHED_DATA_FILES = {
     UXP_EFFECTS_FILE.name,
+    UXP_TRANSITIONS_FILE.name,
     UXP_PRESETS_FILE.name,
     UXP_PROJECT_ITEMS_FILE.name,
     UXP_FAVORITES_FILE.name,
+    UXP_CUSTOM_FAVORITES_FILE.name,
 }
 
 FALLBACK_EFFECTS = [
@@ -645,7 +765,6 @@ GENERIC_ITEMS = [
     {"name": "Adjustment Layer", "category": "Favoritos", "type": "generic_item", "genericKey": "adjustment_layer"},
     {"name": "Bars and Tone", "category": "Favoritos", "type": "generic_item", "genericKey": "bars_and_tone"},
     {"name": "Black Video", "category": "Favoritos", "type": "generic_item", "genericKey": "black_video"},
-    {"name": "Color Matte", "category": "Favoritos", "type": "generic_item", "genericKey": "color_matte"},
     {"name": "Transparent Video", "category": "Favoritos", "type": "generic_item", "genericKey": "transparent_video"},
 ]
 
@@ -658,28 +777,6 @@ TIMELINE_ACTIONS = [
         "action": "nest",
     },
 ]
-
-BG = "#0D0C14"
-BG2 = "#111019"
-BORDER = "#2A2A35"
-TEXT = "#E8E8F0"
-TEXT_MUTED = "#88889B"
-ACCENT = "#7278F0"
-GREEN = "#3DD68C"
-ORANGE = "#F5A623"
-OFFLINE = "#7E8698"
-SURFACE_ALT = "#13122B"
-ROW_BORDER = "#27254D"
-ICON_BG = "#2A2742"
-ICON_FG = "#BFC6F3"
-TYPE_BG = "#1E1E35"
-TYPE_FG = "#AAA8BE"
-CHIP_BG = "#17172E"
-CHIP_BORDER = "#2E2C40"
-REFRESH_BUTTON_BG = "#171724"
-REFRESH_BUTTON_BORDER = "#2B2A3C"
-REFRESH_BUTTON_HOVER_BG = "#212033"
-REFRESH_BUTTON_ACTIVE_BG = "#161523"
 
 FILTER_PALETTE = {
     "Todos": "#AEB8C7",
@@ -703,9 +800,6 @@ ITEM_TYPE_FILTER_KEYS = {
     "favorite": "Favoritos",
     "timeline_action": "Todos",
 }
-
-for _generic_item in GENERIC_ITEMS:
-    _generic_item["category"] = "Favoritos"
 
 IS_WINDOWS = os.name == "nt"
 SINGLE_INSTANCE_MUTEX_NAME = "Local\\FX.palette.Application"
@@ -769,6 +863,7 @@ class DataPaths:
     uxp_effects_file: Path = UXP_EFFECTS_FILE
     uxp_project_items_file: Path = UXP_PROJECT_ITEMS_FILE
     uxp_presets_file: Path = UXP_PRESETS_FILE
+    custom_favorites_file: Path = UXP_CUSTOM_FAVORITES_FILE
 
 
 @dataclass(frozen=True)
@@ -782,12 +877,7 @@ class HotkeySpec:
     action: dict | None = None
 
 
-@dataclass(frozen=True)
-class PremiereCommandShortcut:
-    vk: int
-    ctrl: bool = False
-    alt: bool = False
-    shift: bool = False
+_ACTIVE_PREMIERE_VERSION: str | None = None
 
 
 HOTKEY_MODIFIER_NAMES = {
@@ -803,6 +893,71 @@ HOTKEY_PUNCTUATION_VKS = {
     "/": 0xBF, "`": 0xC0, "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
 }
 HOTKEY_VK_PUNCTUATION = {vk: key for key, vk in HOTKEY_PUNCTUATION_VKS.items()}
+
+
+def load_custom_favorites(path: Path = UXP_CUSTOM_FAVORITES_FILE) -> list[dict]:
+    """Return user-added local media favorite entries stored in custom_favorites.json."""
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    raw_items = data.get("items", []) if isinstance(data, dict) else []
+    entries: list[dict] = []
+    seen: set[str] = set()
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        media_path = str(entry.get("mediaPath") or "").strip()
+        if not media_path:
+            continue
+        key = os.path.normcase(os.path.normpath(media_path))
+        if key in seen:
+            continue
+        seen.add(key)
+        name = str(entry.get("name") or Path(media_path).name).strip() or Path(media_path).name
+        entries.append({"name": name, "mediaPath": media_path})
+    return entries
+
+
+def save_custom_favorites(entries: list[dict], path: Path = UXP_CUSTOM_FAVORITES_FILE) -> None:
+    """Persist quick local media favorites atomically."""
+    cleaned: list[dict] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        media_path = str(entry.get("mediaPath") or "").strip()
+        if not media_path:
+            continue
+        key = os.path.normcase(os.path.normpath(media_path))
+        if key in seen:
+            continue
+        seen.add(key)
+        name = str(entry.get("name") or Path(media_path).name).strip() or Path(media_path).name
+        cleaned.append({"name": name, "mediaPath": media_path})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_safe(path, json.dumps({"schemaVersion": 1, "items": cleaned}, indent=2, ensure_ascii=False))
+
+
+def find_template_project_file(palette=None) -> Path | None:
+    """Locate the bundled template_project.prproj via the live plugin or bundled assets."""
+    if palette is not None:
+        adapter = getattr(palette, "execution_adapter", None)
+        diag = adapter.diagnostics() if adapter is not None and hasattr(adapter, "diagnostics") else {}
+        raw = str(diag.get("template_project_path") or "").strip()
+        if raw:
+            candidate = Path(raw)
+            if candidate.is_file():
+                return candidate
+    for candidate in (
+        BASE_DIR.parent / "assets" / "template_project" / "template_project.prproj",
+        BASE_DIR / "assets" / "template_project" / "template_project.prproj",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def parse_hotkey_shortcut(shortcut: str) -> tuple[int, int] | None:
@@ -900,134 +1055,112 @@ def save_custom_hotkey_entries(entries: list[dict]) -> None:
     _save_settings_data(data)
 
 
-def _xml_bool(value: str | None) -> bool:
-    return str(value or "").strip().lower() == "true"
-
-
 def parse_premiere_command_shortcut(kys_file: Path, command_name: str) -> PremiereCommandShortcut | None:
     """Read one Premiere keyboard command from a .kys shortcut file."""
-    try:
-        root = ET.parse(kys_file).getroot()
-    except (OSError, ET.ParseError):
-        return None
+    return premiere_kys.parse_premiere_command_shortcut(kys_file, command_name)
 
-    for item in root.iter():
-        try:
-            if item.findtext("commandname", "").strip() != command_name:
-                continue
-            raw_virtual_key = int(item.findtext("virtualkey", "0"))
-        except (AttributeError, TypeError, ValueError):
-            continue
 
-        # Premiere stores keyboard virtual keys with a high-bit marker.
-        vk = raw_virtual_key & 0xFFFF
-        # Premiere stores printable letter shortcuts as lowercase character
-        # codes, while Windows SendInput expects the uppercase virtual-key code.
-        if ord("a") <= vk <= ord("z"):
-            vk = ord(chr(vk).upper())
-        if vk <= 0 or vk > 0xFF:
-            continue
-        return PremiereCommandShortcut(
-            vk=vk,
-            ctrl=_xml_bool(item.findtext("modifier.ctrl")),
-            alt=_xml_bool(item.findtext("modifier.alt")),
-            shift=_xml_bool(item.findtext("modifier.shift")),
-        )
-    return None
+def find_premiere_kys_file(preferred_version: str | None = None) -> Path | None:
+    """The user's most recently written Premiere keyboard profile, or None when there is none yet."""
+    version = preferred_version if preferred_version is not None else _ACTIVE_PREMIERE_VERSION
+    return premiere_kys.find_premiere_kys_file(preferred_version=version)
 
 
 def find_premiere_command_shortcut(command_name: str) -> tuple[PremiereCommandShortcut | None, Path | None]:
-    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
-    shortcuts_root = documents / "Adobe" / "Premiere Pro"
-    if not shortcuts_root.exists():
+    kys_file = find_premiere_kys_file()
+    if kys_file is None:
         return None, None
-
-    try:
-        candidates = sorted(
-            shortcuts_root.glob("*/Profile-*/Win/*.kys"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-    except OSError:
-        candidates = []
-
-    for candidate in candidates:
-        shortcut = parse_premiere_command_shortcut(candidate, command_name)
-        if shortcut is not None:
-            return shortcut, candidate
-    return None, None
+    return parse_premiere_command_shortcut(kys_file, command_name), kys_file
 
 
 def load_premiere_shortcut_conflicts() -> dict[tuple[int, int], tuple[str, ...]]:
-    """Index shortcuts from the most recently used Premiere .kys profile."""
-    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
-    shortcuts_root = documents / "Adobe" / "Premiere Pro"
-    try:
-        candidates = sorted(shortcuts_root.glob("*/Profile-*/Win/*.kys"), key=lambda path: path.stat().st_mtime, reverse=True)
-    except OSError:
+    """Index shortcuts from the active Premiere .kys profile."""
+    kys_file = find_premiere_kys_file()
+    if kys_file is None:
         return {}
-    for candidate in candidates:
-        try:
-            root = ET.parse(candidate).getroot()
-        except (OSError, ET.ParseError):
-            continue
-        conflicts: dict[tuple[int, int], list[str]] = {}
-        for item in root.iter():
-            command_name = (item.findtext("commandname", "") or "").strip()
-            try:
-                vk = int(item.findtext("virtualkey", "0")) & 0xFFFF
-            except (TypeError, ValueError):
-                continue
-            if ord("a") <= vk <= ord("z"):
-                vk = ord(chr(vk).upper())
-            if not command_name or not 0 < vk <= 0xFF:
-                continue
-            modifiers = MOD_NOREPEAT
-            if _xml_bool(item.findtext("modifier.ctrl")):
-                modifiers |= MOD_CONTROL
-            if _xml_bool(item.findtext("modifier.alt")):
-                modifiers |= MOD_ALT
-            if _xml_bool(item.findtext("modifier.shift")):
-                modifiers |= MOD_SHIFT
-            conflicts.setdefault((modifiers, vk), []).append(command_name)
-        if conflicts:
-            return {key: tuple(dict.fromkeys(names)) for key, names in conflicts.items()}
-    return {}
+    return premiere_kys.parse_kys_conflicts(kys_file)
 
 
 def send_native_shortcut(shortcut: PremiereCommandShortcut) -> bool:
     if not IS_WINDOWS or USER32 is None:
         return False
 
-    key_event_up = 0x0002
-    modifier_keys = []
-    if shortcut.ctrl:
-        modifier_keys.append(0x11)  # VK_CONTROL
-    if shortcut.alt:
-        modifier_keys.append(0x12)  # VK_MENU
-    if shortcut.shift:
-        modifier_keys.append(0x10)  # VK_SHIFT
+    keyeventf_extendedkey = 0x0001
+    keyeventf_keyup = 0x0002
+    input_keyboard = 1
+    extended_vks = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x6F, 0xA3, 0xA5}
 
-    pressed = []
-    try:
-        for vk in modifier_keys:
-            USER32.keybd_event(vk, 0, 0, 0)
-            pressed.append(vk)
-        USER32.keybd_event(shortcut.vk, 0, 0, 0)
-        pressed.append(shortcut.vk)
-        USER32.keybd_event(shortcut.vk, 0, key_event_up, 0)
-        pressed.pop()
-        for vk in reversed(modifier_keys):
-            USER32.keybd_event(vk, 0, key_event_up, 0)
-            if vk in pressed:
-                pressed.remove(vk)
-        return True
-    except Exception:
-        for vk in reversed(pressed):
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class INPUTUNION(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("union",)
+        _fields_ = [("type", wintypes.DWORD), ("union", INPUTUNION)]
+
+    def make_key_event(vk: int, *, key_up: bool = False) -> INPUT:
+        scan = int(USER32.MapVirtualKeyW(vk, 0)) & 0xFFFF
+        flags = keyeventf_keyup if key_up else 0
+        if vk in extended_vks:
+            flags |= keyeventf_extendedkey
+        event = INPUT()
+        event.type = input_keyboard
+        event.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+        return event
+
+    target_modifiers = []
+    if shortcut.ctrl:
+        target_modifiers.append(0x11)  # VK_CONTROL
+    if shortcut.alt:
+        target_modifiers.append(0x12)  # VK_MENU
+    if shortcut.shift:
+        target_modifiers.append(0x10)  # VK_SHIFT
+
+    sequence: list[INPUT] = []
+    # Release any non-target physical modifiers still held (e.g. a user hotkey like Alt+1).
+    for mod_vk in (0x11, 0x12, 0x10, 0x5B, 0x5C):
+        if mod_vk not in target_modifiers:
             try:
-                USER32.keybd_event(vk, 0, key_event_up, 0)
+                if USER32.GetAsyncKeyState(mod_vk) & 0x8000:
+                    sequence.append(make_key_event(mod_vk, key_up=True))
             except Exception:
                 pass
+    for vk in target_modifiers:
+        sequence.append(make_key_event(vk, key_up=False))
+    sequence.append(make_key_event(shortcut.vk, key_up=False))
+    sequence.append(make_key_event(shortcut.vk, key_up=True))
+    for vk in reversed(target_modifiers):
+        sequence.append(make_key_event(vk, key_up=True))
+
+    try:
+        events = (INPUT * len(sequence))(*sequence)
+        return int(USER32.SendInput(len(sequence), events, ctypes.sizeof(INPUT))) == len(sequence)
+    except Exception:
         return False
 
 
@@ -1152,19 +1285,60 @@ def send_native_keyboard_text(text: str) -> bool:
         return False
 
 
-def fill_and_confirm_native_nest_dialog(nest_name: str) -> bool:
-    if nest_name:
-        if not send_native_shortcut(PremiereCommandShortcut(vk=0x41, ctrl=True)):  # Ctrl+A
-            return False
-        if not send_native_unicode_text(nest_name):
-            if not send_native_shortcut(PremiereCommandShortcut(vk=0x41, ctrl=True)):
+VK_CAPITAL = 0x14
+
+
+def caps_lock_is_on() -> bool:
+    if not IS_WINDOWS or USER32 is None:
+        return False
+    try:
+        return bool(USER32.GetKeyState(VK_CAPITAL) & 1)
+    except Exception:
+        return False
+
+
+def toggle_caps_lock() -> None:
+    if not IS_WINDOWS or USER32 is None:
+        return
+    USER32.keybd_event(VK_CAPITAL, 0x3A, 0, 0)
+    USER32.keybd_event(VK_CAPITAL, 0x3A, 0x0002, 0)
+
+
+def _type_into_native_dialog(text: str) -> bool:
+    if not send_native_shortcut(PremiereCommandShortcut(vk=0x41, ctrl=True)):  # Ctrl+A
+        return False
+    if send_native_unicode_text(text):
+        return True
+    if not send_native_shortcut(PremiereCommandShortcut(vk=0x41, ctrl=True)):
+        return False
+    return send_native_keyboard_text(text)
+
+
+def fill_and_confirm_native_nest_dialog(nest_name: str, *, type_name: bool = True) -> bool:
+    """Confirm Premiere's "Nested Sequence Name" dialog, typing the name into it only if asked to.
+
+    With the plugin reachable the name is not typed at all: it names the nest and its clips afterwards
+    (timeline.organizeNativeNest), with any characters. Typing it was the source of two bugs reproduced
+    on the host: with Caps Lock on the letters came out case-inverted, and "~" or "ç" stopped the typing
+    and left the dialog open. Typing stays as the fallback for when the plugin cannot be asked; Caps
+    Lock is then turned off for the duration, since Premiere applies it to what is typed.
+    """
+    if nest_name and type_name:
+        caps_lock_was_on = caps_lock_is_on()
+        if caps_lock_was_on:
+            toggle_caps_lock()
+        try:
+            if not _type_into_native_dialog(nest_name):
                 return False
-            if not send_native_keyboard_text(nest_name):
-                return False
+        finally:
+            if caps_lock_was_on:
+                # Premiere reads the key state as it processes the typed characters, a moment later.
+                time.sleep(0.2)
+                toggle_caps_lock()
     return send_native_shortcut(PremiereCommandShortcut(vk=0x0D))  # Enter
 
 
-def schedule_native_nest_dialog_confirmation(palette, premiere_hwnd: int, nest_name: str, on_confirmed=None) -> None:
+def schedule_native_nest_dialog_confirmation(palette, premiere_hwnd: int, nest_name: str, on_confirmed=None, *, type_name: bool = True) -> None:
     premiere_process_id = native_window_process_id(premiere_hwnd)
     if premiere_process_id is None:
         return
@@ -1179,7 +1353,7 @@ def schedule_native_nest_dialog_confirmation(palette, premiere_hwnd: int, nest_n
             and foreground_hwnd != premiere_hwnd
             and foreground_process_id == premiere_process_id
         ):
-            confirmed = fill_and_confirm_native_nest_dialog(nest_name)
+            confirmed = fill_and_confirm_native_nest_dialog(nest_name, type_name=type_name)
             if confirmed and on_confirmed is not None:
                 on_confirmed()
             return
@@ -1233,7 +1407,8 @@ def dispatch_when_window_foreground(palette, hwnd: int, dispatch, *, action: str
     started = time.monotonic()
 
     def poll():
-        foreground = foreground_window_handle_native() == hwnd
+        fg = foreground_window_handle_native()
+        foreground = fg == hwnd or (fg is not None and window_is_premiere(fg))
         waited_ms = (time.monotonic() - started) * 1000.0
         if foreground or waited_ms >= NATIVE_DISPATCH_FOCUS_TIMEOUT_MS:
             dispatch()
@@ -1340,6 +1515,7 @@ def choose_window_position_near_pointer(
     window_height: int,
     screen_width: int,
     screen_height: int,
+    reserve_height: int = 0,
     margin: int = POINTER_WINDOW_MARGIN,
     vertical_gap: int = POINTER_VERTICAL_GAP,
 ) -> tuple[int, int]:
@@ -1350,7 +1526,9 @@ def choose_window_position_near_pointer(
     preferred_y = pointer_y - window_height - vertical_gap
     below_y = pointer_y + vertical_gap
     min_y = margin
-    max_y = max(margin, screen_height - window_height - margin)
+    # The window opens compact and grows downward as results appear, so the bottom limit is
+    # set by the room the full list needs (reserve_height), not by the compact height alone.
+    max_y = max(margin, screen_height - max(window_height, reserve_height) - margin)
     if preferred_y >= min_y:
         y = preferred_y
     else:
@@ -1438,12 +1616,16 @@ def parse_slash_command(query: str) -> tuple[str, str | None, bool]:
 LABEL_COMMAND_WORDS = {"l", "label", "labels", "lbl", "etiqueta", "etiquetas", "rotulo", "rotulos"}
 # Label names and colors are user-configurable. They are loaded from the same
 # Premiere profile that owns the active keyboard-shortcut preset.
-LABEL_COLOR_COUNT = 16
 DEFAULT_LABEL_NAMES = (
     "Violet", "Iris", "Caribbean", "Lavender", "Cerulean", "Forest", "Rose", "Mango",
     "Purple", "Blue", "Teal", "Magenta", "Tan", "Green", "Brown", "Yellow",
 )
 _label_preferences_cache: tuple[Path | None, int | None, tuple[dict, ...]] | None = None
+
+
+def invalidate_label_preferences_cache() -> None:
+    global _label_preferences_cache
+    _label_preferences_cache = None
 
 
 def premiere_label_color_to_hex(raw_value) -> str:
@@ -1459,11 +1641,8 @@ def premiere_label_color_to_hex(raw_value) -> str:
 
 def load_premiere_label_preferences() -> tuple[dict, ...]:
     global _label_preferences_cache
-    if _label_preferences_cache:
-        prefs_file = _label_preferences_cache[0]
-    else:
-        _shortcut, shortcut_file = find_premiere_command_shortcut("cmd.edit.label.0")
-        prefs_file = shortcut_file.parent.parent / "Adobe Premiere Pro Prefs" if shortcut_file else None
+    kys_file = find_premiere_kys_file()
+    prefs_file = kys_file.parent.parent / "Adobe Premiere Pro Prefs" if kys_file else None
     try:
         mtime_ns = prefs_file.stat().st_mtime_ns if prefs_file and prefs_file.exists() else None
     except OSError:
@@ -1595,22 +1774,6 @@ def freeze_id_lists(mapping: dict[str, list[int]]) -> dict[str, tuple[int, ...]]
     return {key: tuple(values) for key, values in mapping.items()}
 
 
-def hex_to_rgb(color: str) -> tuple[int, int, int]:
-    color = color.lstrip("#")
-    return tuple(int(color[idx:idx + 2], 16) for idx in (0, 2, 4))
-
-
-def rgb_to_hex(rgb: tuple[int, int, int]) -> str:
-    return "#{:02X}{:02X}{:02X}".format(*rgb)
-
-
-def blend_colors(start: str, end: str, progress: float) -> str:
-    start_rgb = hex_to_rgb(start)
-    end_rgb = hex_to_rgb(end)
-    rgb = tuple(int(start_rgb[idx] + ((end_rgb[idx] - start_rgb[idx]) * progress)) for idx in range(3))
-    return rgb_to_hex(rgb)
-
-
 def filter_key_for_item_type(item_type: str) -> str:
     if item_type in FILTER_PALETTE:
         return item_type
@@ -1621,58 +1784,6 @@ def get_filter_palette_color(filter_key: str) -> str:
     return FILTER_PALETTE.get(filter_key, FILTER_PALETTE["Todos"])
 
 
-def get_pill_visual_tokens(filter_key: str, *, active: bool) -> dict[str, str]:
-    pastel = get_filter_palette_color(filter_key)
-    if active:
-        return {
-            "bg": pastel,
-            "fg": BG,
-            "border": blend_colors(pastel, "#FFFFFF", 0.18),
-        }
-    return {
-        "bg": CHIP_BG,
-        "fg": TEXT_MUTED,
-        "border": blend_colors(CHIP_BORDER, pastel, 0.26),
-    }
-
-
-def get_row_visual_tokens(accent_kind: str, *, selected: bool, hovered: bool, accent_color: str | None = None) -> dict[str, str]:
-    filter_key = filter_key_for_item_type(accent_kind)
-    pastel = accent_color or get_filter_palette_color(filter_key)
-    if selected:
-        bg = blend_colors(SURFACE_ALT, pastel, 0.22)
-        border = blend_colors(ROW_BORDER, pastel, 0.75)
-        badge_bg = blend_colors(TYPE_BG, pastel, 0.42)
-        icon_fg = blend_colors(ICON_FG, pastel, 0.50)
-        icon_bg = blend_colors(ICON_BG, pastel, 0.35)
-        subtitle_fg = blend_colors(TEXT_MUTED, "#FFFFFF", 0.42)
-    elif hovered:
-        bg = blend_colors(SURFACE_ALT, pastel, 0.16)
-        border = blend_colors(ROW_BORDER, pastel, 0.54)
-        badge_bg = blend_colors(TYPE_BG, pastel, 0.32)
-        icon_fg = blend_colors(ICON_FG, pastel, 0.34)
-        icon_bg = blend_colors(ICON_BG, pastel, 0.25)
-        subtitle_fg = blend_colors(TEXT_MUTED, "#FFFFFF", 0.28)
-    else:
-        bg = blend_colors(SURFACE_ALT, pastel, 0.10)
-        border = blend_colors(ROW_BORDER, pastel, 0.34)
-        badge_bg = blend_colors(TYPE_BG, pastel, 0.24)
-        icon_fg = blend_colors(ICON_FG, pastel, 0.20)
-        icon_bg = blend_colors(ICON_BG, pastel, 0.15)
-        subtitle_fg = TEXT_MUTED
-    return {
-        "bg": bg,
-        "accent": pastel,
-        "icon_fg": icon_fg,
-        "icon_bg": icon_bg,
-        "border": border,
-        "subtitle_fg": subtitle_fg,
-        "type_bg": badge_bg,
-        "type_fg": blend_colors(TYPE_FG, pastel, 0.65),
-        "title_fg": TEXT,
-    }
-
-
 def derive_connection_state(*, source: str, load_issues: tuple[str, ...]) -> str:
     if source == "fallback":
         if load_issues:
@@ -1681,39 +1792,6 @@ def derive_connection_state(*, source: str, load_issues: tuple[str, ...]) -> str
     if load_issues:
         return "problem"
     return "connected"
-
-
-def get_connection_state_tokens(state: str) -> dict[str, str]:
-    if state == "connected":
-        color = GREEN
-    elif state == "problem":
-        color = ORANGE
-    else:
-        color = OFFLINE
-    return {
-        "fill": color,
-        "outline": blend_colors(BORDER, color, 0.45),
-    }
-
-
-def get_reload_icon_glyph() -> str:
-    return "\u21bb"
-
-
-def ease_out_expo(progress: float) -> float:
-    if progress <= 0:
-        return 0.0
-    if progress >= 1:
-        return 1.0
-    return 1 - pow(2, -10 * progress)
-
-
-def ease_in_expo(progress: float) -> float:
-    if progress <= 0:
-        return 0.0
-    if progress >= 1:
-        return 1.0
-    return pow(2, 10 * progress - 10)
 
 
 class EffectsLoader:
@@ -1759,6 +1837,7 @@ class EffectsLoader:
         return {
             "uxp_transitions": self._safe_mtime(self.paths.uxp_transitions_file),
             "uxp_favorites": self._safe_mtime(self.paths.uxp_favorites_file),
+            "custom_favorites": self._safe_mtime(self.paths.custom_favorites_file),
             "uxp_effects": self._safe_mtime(self.paths.uxp_effects_file),
             "uxp_project_items": self._safe_mtime(self.paths.uxp_project_items_file),
             "uxp_presets": self._safe_mtime(self.paths.uxp_presets_file),
@@ -1958,32 +2037,58 @@ class EffectsLoader:
             return (), (f"project_items:{exc}",)
 
     def _load_favorites(self) -> tuple[tuple[dict, ...], tuple[str, ...]]:
-        # Written by PremiereUxpExecutionAdapter whenever the bundled template project is open.
+        # Written by PremiereUxpExecutionAdapter whenever the bundled template project is open,
+        # merged with quick local media favorites curated directly from Settings > General.
+        items: list[dict] = []
+        issues: list[str] = []
+        seen_media_paths: set[str] = set()
+
         source_file = self.paths.uxp_favorites_file
-        if not source_file.exists():
-            return (), ()
-        try:
-            with open(source_file, encoding="utf-8") as file_obj:
-                data = json.load(file_obj)
-            items = []
-            for item in data.get("items", []):
-                items.append({
-                    "name": item["name"],
-                    "category": item.get("category", "Favoritos"),
-                    "type": "favorite_item",
-                    "favoriteType": item.get("favoriteType", ""),
-                    "sourceProjectPath": item.get("sourceProjectPath", ""),
-                    "sourceTreePath": item.get("sourceTreePath", ""),
-                    "mediaPath": item.get("mediaPath", ""),
-                    "sequenceID": item.get("sequenceID", ""),
-                    "isSequence": item.get("isSequence", False),
-                    "itemType": item.get("itemType", ""),
-                })
+        if source_file.exists():
+            try:
+                with open(source_file, encoding="utf-8") as file_obj:
+                    data = json.load(file_obj)
+                for item in data.get("items", []):
+                    media_path = str(item.get("mediaPath", "") or "").strip()
+                    if media_path:
+                        seen_media_paths.add(os.path.normcase(os.path.normpath(media_path)))
+                    items.append({
+                        "name": item["name"],
+                        "category": item.get("category", "Favoritos"),
+                        "type": "favorite_item",
+                        "favoriteType": item.get("favoriteType", ""),
+                        "sourceProjectPath": item.get("sourceProjectPath", ""),
+                        "sourceTreePath": item.get("sourceTreePath", ""),
+                        "mediaPath": media_path,
+                        "sequenceID": item.get("sequenceID", ""),
+                        "isSequence": item.get("isSequence", False),
+                        "itemType": item.get("itemType", ""),
+                    })
+            except Exception as exc:
+                print(f"[Favoritos] Erro ao ler: {exc}")
+                issues.append(f"favorites:{exc}")
+
+        for custom in load_custom_favorites(self.paths.custom_favorites_file):
+            norm_path = os.path.normcase(os.path.normpath(custom["mediaPath"]))
+            if norm_path in seen_media_paths:
+                continue
+            seen_media_paths.add(norm_path)
+            items.append({
+                "name": custom["name"],
+                "category": "Favoritos",
+                "type": "favorite_item",
+                "favoriteType": "media",
+                "sourceProjectPath": "",
+                "sourceTreePath": custom["mediaPath"],
+                "mediaPath": custom["mediaPath"],
+                "sequenceID": "",
+                "isSequence": False,
+                "itemType": "custom_media",
+            })
+
+        if items:
             print(f"[Favoritos] {len(items)} itens carregados")
-            return tuple(items), ()
-        except Exception as exc:
-            print(f"[Favoritos] Erro ao ler: {exc}")
-            return (), (f"favorites:{exc}",)
+        return tuple(items), tuple(issues)
 
     def _build_indexes(self, items: tuple[dict, ...]):
         indexed_items: list[IndexedItem] = []
@@ -2190,18 +2295,28 @@ def create_execution_adapter():
         return _UnavailableExecutionAdapter(str(error))
 
 
+def bound_premiere_commands() -> frozenset[str]:
+    """Every command with a shortcut in the profile the companion reads, from one parse."""
+    return frozenset(command for names in load_premiere_shortcut_conflicts().values() for command in names)
+
+
 def collect_diagnostics(palette) -> list[dict]:
     """The Diagnostics section's health checks: translated rows, each with its recommended action."""
+    global _ACTIVE_PREMIERE_VERSION
     snapshot = palette.loader.snapshot
     premiere_running = premiere_is_running()
     catalog_healthy = snapshot.source != "fallback" and snapshot.count > 0 and not snapshot.load_issues
-    _nest_shortcut, kys_file = find_premiere_command_shortcut("cmd.clip.nestify")
+    adapter = palette.execution_adapter.diagnostics()
+    if adapter.get("premiere_version"):
+        _ACTIVE_PREMIERE_VERSION = str(adapter["premiere_version"])
+    kys_file = find_premiere_kys_file()
+    bound = bound_premiere_commands() if kys_file is not None else frozenset()
+    bound_count = sum(1 for command in REQUIRED_PREMIERE_COMMANDS if command in bound)
     listener = getattr(palette, "hotkey_listener", None)
     specs = getattr(listener, "_specs", ())
     refused = len(getattr(listener, "_failed_spec_ids", ()))
     custom = sum(1 for spec in specs if spec.callback_name == "custom_action")
     shortcuts_healthy = listener is not None and 1 in getattr(listener, "_registered_hotkey_ids", ()) and not refused
-    adapter = palette.execution_adapter.diagnostics()
     executor_healthy = adapter.get("backend") == "uxp"
     presets_known_missing = adapter.get("backend") == "uxp" and adapter.get("preset_catalog_available") is False
 
@@ -2224,6 +2339,9 @@ def collect_diagnostics(palette) -> list[dict]:
         row("catalog", catalog_healthy, catalog_details, "refresh_catalog" if not catalog_healthy else "open_data_folder"),
         row("uxp_transport", adapter.get("authenticated"), transport_details),
         row("shortcut_profile", kys_file is not None, str(kys_file or "—"), "open_shortcut_folder"),
+        row("premiere_bindings", bound_count == len(REQUIRED_PREMIERE_COMMANDS),
+            tr("diag_bindings_details", bound=bound_count, total=len(REQUIRED_PREMIERE_COMMANDS)),
+            "configure_premiere_bindings" if bound_count < len(REQUIRED_PREMIERE_COMMANDS) else ""),
         row("global_shortcuts", shortcuts_healthy, tr("diag_shortcuts_details", count=custom, refused=refused),
             "edit_shortcuts"),
         row("executor", executor_healthy, str(adapter.get("backend", "unknown")).upper(), "open_data_folder"),
@@ -2245,6 +2363,16 @@ def execute_effect_through_adapter(palette, effect: dict) -> float:
     return adapter.execute(effect)
 
 
+def _begin_hotkey_apply(palette, effect: dict) -> bool:
+    """Apply from a shortcut through the palette's own pipeline -- busy state, the free-track
+    pre-check for insertions, result polling -- instead of firing and forgetting. A second
+    shortcut while one is still in flight is ignored, as the palette ignores a second Enter."""
+    if palette.apply_controller.state in {"busy", "success"}:
+        return False
+    palette._begin_apply(effect)
+    return True
+
+
 def execute_configured_hotkey_action(palette, action: dict) -> bool:
     """Execute one configured action while preserving Premiere's selection/focus."""
     action_type = str(action.get("type", "")).strip().lower()
@@ -2259,10 +2387,8 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
         palette.show()
 
         def fill_search():
-            if hasattr(palette, "_set_search_text"):
-                palette._set_search_text(query)
-            else:
-                palette.entry.setText(query)
+            # The search field lives in QML; searchText is the alias Palette.qml exposes for it.
+            palette.window.setProperty("searchText", query)
             palette._refresh_list()
 
         palette.root.after(0, fill_search)
@@ -2315,10 +2441,7 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
     if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
         if effect.get("nestMode") == "premiere":
             return bool(palette._execute_timeline_action(effect))
-        execute_effect_through_adapter(palette, effect)
-        return True
-    execute_effect_through_adapter(palette, effect)
-    return True
+    return _begin_hotkey_apply(palette, effect)
 
 
 def write_safe(file_path: Path, content: str):
@@ -2351,22 +2474,39 @@ def resolve_nest_mode(requested_mode: str, adapter=None) -> str:
     return "premiere" if shortcut is not None else "api"
 
 
-def format_apply_failure(status: str | None) -> str:
-    if not status:
+def format_apply_failure(status: str | None, message: str | None = None) -> str:
+    """The status strip's text for a failed apply.
+
+    `status` is the adapter's status string; `message` is the plugin's own error message when
+    there was a round trip. The plugin wraps every thrown error as EXECUTION_FAILED, so for that
+    status the message ("Select at least one video clip in the Timeline.") is the only reason the
+    user can act on and is shown as is. The companion's own statuses (not connected, catalog not
+    ready, identity mismatch, timeout) have their own translated text.
+    """
+    if not status or status == "error_timeout":
         return tr("status_no_response")
     keys = {
         "error_no_selection": "bridge_error_no_selection",
         "error_no_sequence": "bridge_error_no_sequence",
         "error_not_found": "bridge_error_not_found",
+        "error_effect_not_found": "bridge_error_not_found",
+        "error_transition_not_found": "bridge_error_not_found",
         "error_not_inserted": "bridge_error_not_inserted",
+        "error_not_applied": "bridge_error_not_inserted",
         "error_template_missing": "bridge_error_template_missing",
         "error_create_failed": "bridge_error_create_failed",
         "error_not_supported": "bridge_error_not_supported",
         "error_command_unavailable": "bridge_error_command_unavailable",
         "error_api_unavailable": "bridge_error_api_unavailable",
         "error_unsafe_overlap": "bridge_error_unsafe_overlap",
+        "error_not_connected": "apply_error_not_connected",
+        "error_identity_mismatch": "apply_error_identity_mismatch",
+        "error_catalog_not_ready": "apply_error_catalog_not_ready",
     }
-    return tr(keys.get(status, "bridge_error_generic"))
+    if status in keys:
+        return tr(keys[status])
+    text = str(message or "").strip()
+    return text or tr("bridge_error_generic")
 
 
 def _premiere_process_via_toolhelp() -> bool | None:
@@ -2567,6 +2707,15 @@ def set_window_click_through_native(hwnd: int | None, enabled: bool) -> None:
 
 
 def premiere_is_focused() -> bool:
+    """Whether the foreground window belongs to Premiere -- its floating panels and dialogs too.
+
+    Decided by the process that owns the window. The title cannot say: a floating panel has an
+    empty one, a dialog carries its own, and other programs can have "Adobe Premiere" in theirs.
+    The title is only the fallback for when Windows will not name the process.
+    """
+    process_name = native_process_image_name(native_window_process_id(foreground_window_handle_native()))
+    if process_name is not None:
+        return is_premiere_process_name(process_name)
     title = foreground_window_title_native()
     if title is not None:
         return "Adobe Premiere" in title
@@ -2591,6 +2740,20 @@ class DataFilesChangeHandler(FileSystemEventHandler):
         for raw_path in (getattr(event, "src_path", ""), getattr(event, "dest_path", "")):
             if raw_path and Path(raw_path).name in WATCHED_DATA_FILES:
                 self.palette.schedule_data_refresh()
+                return
+
+
+class PrfpsetFileChangeHandler(FileSystemEventHandler):
+    def __init__(self, palette, target_filename: str):
+        self.palette = palette
+        self.target_filename = target_filename.casefold()
+
+    def on_any_event(self, event):
+        if getattr(event, "is_directory", False):
+            return
+        for raw_path in (getattr(event, "src_path", ""), getattr(event, "dest_path", "")):
+            if raw_path and Path(raw_path).name.casefold() == self.target_filename:
+                self.palette.schedule_prfpset_refresh()
                 return
 
 
@@ -2789,10 +2952,22 @@ class AppSettingsServices:
     def load_preferences(self) -> dict:
         return load_app_preferences()
 
-    def save_preferences(self, *, animations: bool, reconstruct_easing: bool) -> None:
-        save_app_preferences(animations=animations, reconstruct_easing=reconstruct_easing)
+    def save_preferences(
+        self,
+        *,
+        animations: bool,
+        reconstruct_easing: bool,
+        native_preset_apply: bool | None = None,
+    ) -> None:
+        save_app_preferences(
+            animations=animations,
+            reconstruct_easing=reconstruct_easing,
+            native_preset_apply=native_preset_apply,
+        )
         self.palette.animations_enabled = animations
         self.palette.reconstruct_easing_enabled = reconstruct_easing
+        if native_preset_apply is not None:
+            self.palette.native_preset_apply_enabled = bool(native_preset_apply)
         self.palette.qml_host.set_animations_enabled(animations)
 
     def startup_enabled(self) -> bool:
@@ -2800,6 +2975,92 @@ class AppSettingsServices:
 
     def set_startup_enabled(self, enabled: bool) -> bool:
         return set_startup_registry_enabled(enabled)
+
+    def load_core_shortcuts(self) -> dict:
+        return load_core_shortcuts()
+
+    def save_core_shortcuts(self, *, palette_shortcut: str, quit_shortcut: str) -> tuple[bool, bool]:
+        save_core_shortcuts(palette_shortcut=palette_shortcut, quit_shortcut=quit_shortcut)
+        listener = getattr(self.palette, "hotkey_listener", None)
+        refused = (False, False)
+        if listener is not None:
+            listener.reload()
+            if hasattr(listener, "core_shortcut_failures"):
+                refused = listener.core_shortcut_failures()
+        shortcuts_vm = getattr(self.palette, "shortcuts_settings", None)
+        if shortcuts_vm is not None:
+            shortcuts_vm.refresh()
+        return refused
+
+    def favorites_count(self) -> int:
+        return int(self.palette.loader.favorite_item_count)
+
+    def template_project_path(self) -> str:
+        path = find_template_project_file(self.palette)
+        return str(path) if path is not None else ""
+
+    def open_template_project(self) -> bool:
+        path = find_template_project_file(self.palette)
+        if path is None:
+            return False
+        if IS_WINDOWS and hasattr(os, "startfile"):
+            try:
+                os.startfile(str(path))
+                return True
+            except OSError:
+                return False
+        return QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(path)))
+
+    def open_template_folder(self) -> bool:
+        path = find_template_project_file(self.palette)
+        if path is None:
+            return False
+        if IS_WINDOWS:
+            try:
+                subprocess.Popen(["explorer", f"/select,{path}"])
+                return True
+            except OSError:
+                pass
+        _open_folder(path.parent)
+        return True
+
+    def custom_favorites(self) -> list[dict]:
+        return load_custom_favorites(self.palette.loader.paths.custom_favorites_file)
+
+    def pick_and_add_custom_favorites(self) -> list[dict]:
+        path = self.palette.loader.paths.custom_favorites_file
+        # app_window is a QQuickWindow, not a QWidget: passing it to QFileDialog raises TypeError.
+        files, _selected = QtWidgets.QFileDialog.getOpenFileNames(
+            None,
+            tr("settings_favorites_dialog_title"),
+            str(Path.home()),
+            "Media (*.mp4 *.mov *.mkv *.avi *.mp3 *.wav *.aac *.png *.jpg *.jpeg *.webp *.svg *.psd *.mogrt);;All files (*.*)",
+        )
+        app_window = getattr(self.palette, "app_window", None)
+        if app_window is not None:
+            app_window.raise_()
+            app_window.requestActivate()
+        existing = load_custom_favorites(path)
+        if not files:
+            return existing
+        added = list(existing)
+        for raw_file in files:
+            p = Path(raw_file)
+            added.append({"name": p.stem or p.name, "mediaPath": str(p)})
+        save_custom_favorites(added, path)
+        self.palette.loader.request_refresh(self.palette.root, self.palette._on_loader_snapshot_ready, force=True)
+        return load_custom_favorites(path)
+
+    def remove_custom_favorite(self, media_path: str) -> list[dict]:
+        path = self.palette.loader.paths.custom_favorites_file
+        target = os.path.normcase(os.path.normpath(str(media_path or "").strip()))
+        remaining = [
+            entry for entry in load_custom_favorites(path)
+            if os.path.normcase(os.path.normpath(entry["mediaPath"])) != target
+        ]
+        save_custom_favorites(remaining, path)
+        self.palette.loader.request_refresh(self.palette.root, self.palette._on_loader_snapshot_ready, force=True)
+        return load_custom_favorites(path)
 
     def premiere_labels(self) -> list[dict]:
         return list(load_premiere_label_preferences())
@@ -2861,6 +3122,23 @@ class AppSettingsServices:
             # Paint the row's "waiting" note before the plugin's file picker blocks this thread.
             self.palette.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             return tr("diag_import_done") if adapter.import_prfpset_catalog() is not None else tr("diag_import_failed")
+        elif action == "configure_premiere_bindings":
+            kys_file = find_premiere_kys_file()
+            if kys_file is None:
+                return tr("diag_bindings_no_profile")
+            if premiere_is_running():
+                self.palette.schedule_configure_premiere_bindings()
+                return tr("diag_bindings_waiting_close")
+            try:
+                result = premiere_kys.configure_kys_file(kys_file)
+            except Exception as exc:
+                app_log.log_exception("Premiere .kys configuration failed", exc)
+                return tr("diag_bindings_failed", error=str(exc))
+            invalidate_label_preferences_cache()
+            added = int(result.get("added", 0))
+            if added > 0:
+                return tr("diag_bindings_configured", added=added, profile=kys_file.name)
+            return tr("diag_bindings_already_ok")
         return ""
 
     def reload_catalogs(self) -> bool:
@@ -2902,17 +3180,25 @@ class QtEffectPalette:
         # QML binds straight to applyState.busy / applyState.state, so no widget
         # projection slot is needed any more.
         self.apply_controller = ApplyController(self.execution_adapter, self.root)
-        self.animations_enabled = load_app_preferences()["animations"]
-        self.reconstruct_easing_enabled = load_app_preferences()["reconstructEasing"]
+        prefs = load_app_preferences()
+        self.animations_enabled = prefs["animations"]
+        self.reconstruct_easing_enabled = prefs["reconstructEasing"]
+        self.native_preset_apply_enabled = prefs["nativePresetApply"]
+        self.native_preset_applicator = NativePresetApplicator() if NativePresetApplicator is not None else None
+        if self.native_preset_apply_enabled and warmup_preset_cache is not None and not os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            warmup_preset_cache()
         self.is_open = False
         self._search_job = None
         self._data_refresh_job = None
+        self._prfpset_refresh_job = None
         self._watch_job = None
         self._data_observer = None
         self.window_controller = None  # built in _build(), once the window exists
         self._apply_poll_job = None
         self._apply_close_job = None
+        self._bindings_wait_job = None
         self._apply_started_at = None
+        self._partial_notice = ""  # what a preset left out, said through the tray once the palette closes
         self._pending_nest_effect = None
         self._exiting = False
         self.app_window = None
@@ -2942,6 +3228,7 @@ class QtEffectPalette:
         self.window = self.qml_host.window
 
         self.window.applyRequested.connect(self._apply_selected)
+        self.window.applyWithPlacementRequested.connect(self._apply_selected_with_placement)
         self.window.dismissed.connect(self.hide)
         self.window.refreshRequested.connect(self._manual_refresh)
         self.window.nestConfirmed.connect(self._confirm_nest_options)
@@ -3012,35 +3299,81 @@ class QtEffectPalette:
 
         if self.apply_controller.state == "success":
             skipped = self._skipped_preset_parameters()
-            if skipped:
-                self.view_model.set_status_override(tr("status_applied_partial", name=effect_name, skipped=skipped))
+            cut = self._animation_cut_at_clip_end()
+            suffix = ""
+            if effect and effect.get("type") == "transition_video":
+                placement = str(effect.get("transitionPlacement") or "").upper()
+                if placement == "END":
+                    suffix = f" ({tr('transition_pos_end')})"
+                elif placement == "BOTH":
+                    suffix = f" ({tr('transition_pos_both')})"
+            if skipped or cut:
+                partial = tr("status_applied_partial", name=effect_name, skipped=skipped) if skipped \
+                    else tr("status_applied_cut", name=effect_name)
+                if skipped and cut:
+                    partial += " · " + tr("status_cut_note")
+                self.view_model.set_status_override(partial)
+                if self.is_open:
+                    # The palette closes now like after any apply -- it used to be held open for
+                    # seconds to be read, with the keys going to its search field -- and what was
+                    # left out is said through the tray once it is gone.
+                    self._partial_notice = partial
+                else:
+                    self._notify_if_closed(partial)
             else:
-                self.view_model.set_status_override(tr("status_applied", name=effect_name))
-            self._apply_close_job = self.root.after(
-                APPLY_PARTIAL_CLOSE_DELAY_MS if skipped else APPLY_SUCCESS_CLOSE_DELAY_MS,
-                self._finish_successful_apply,
-            )
+                self.view_model.set_status_override(tr("status_applied", name=effect_name) + suffix)
+            self._apply_close_job = self.root.after(APPLY_SUCCESS_CLOSE_DELAY_MS, self._finish_successful_apply)
             return
 
-        self.view_model.set_status_override(format_apply_failure(status))
+        reader = getattr(self.execution_adapter, "last_error_message", None)
+        message = reader(self.apply_controller.command_timestamp) if callable(reader) else None
+        failure = format_apply_failure(status, message)
+        self.view_model.set_status_override(failure)
+        self._notify_if_closed(f"{effect_name}: {failure}" if effect_name else failure)
         self.window.focusSearch()
+
+    def _notify_if_closed(self, text: str) -> None:
+        """A shortcut applies with the palette closed, so its status strip is unseen: say it
+        through the tray instead. With the palette open the strip already shows it."""
+        if self.is_open or not text:
+            return
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            tray.notify(text)
+
+    def _animation_cut_at_clip_end(self) -> bool:
+        """True when the clip was shorter than the preset's animation, so only the part that fits was applied."""
+        reader = getattr(self.execution_adapter, "last_response_data", None)
+        data = reader(self.apply_controller.command_timestamp) if callable(reader) else None
+        return bool((data or {}).get("animationCutAtClipEnd"))
 
     def _skipped_preset_parameters(self) -> str:
         """The settings a preset could not reproduce (Premiere gives plugins no way to write them),
-        as "Curve Graph (Impact Wiggle)"; empty when everything was applied."""
+        grouped by effect; empty when everything was applied. A few named ones are listed by name
+        ("Curve Graph (Impact Wiggle)"); anything else is a count ("Lumetri Color (24)"), since
+        most of them come with no name and a list of "#4, #5, #32..." says nothing."""
         reader = getattr(self.execution_adapter, "last_response_data", None)
         data = reader(self.apply_controller.command_timestamp) if callable(reader) else None
-        labels = []
+        by_effect: dict[str, list] = {}
         for entry in (data or {}).get("skippedParameters") or []:
             if isinstance(entry, dict):
-                name = entry.get("name") or f"#{entry.get('index')}"
-                labels.append(f"{name} ({entry.get('effect') or entry.get('matchName') or '?'})")
-        return ", ".join(dict.fromkeys(labels))
+                effect = str(entry.get("effect") or entry.get("matchName") or "?")
+                by_effect.setdefault(effect, []).append(entry)
+        labels = []
+        for effect, entries in by_effect.items():
+            names = list(dict.fromkeys(str(entry.get("name")) for entry in entries if entry.get("name")))
+            if names and len(names) == len(dict.fromkeys(entry.get("index") for entry in entries)) <= 2:
+                labels.extend(f"{name} ({effect})" for name in names)
+            else:
+                labels.append(f"{effect} ({len(entries)})")
+        return ", ".join(labels)
 
     def _finish_successful_apply(self):
         self._apply_close_job = None
         self._set_apply_busy(False)
         self.hide()
+        notice, self._partial_notice = self._partial_notice, ""
+        self._notify_if_closed(notice)
 
     def _poll_apply_status(self):
         self._apply_poll_job = None
@@ -3056,8 +3389,10 @@ class QtEffectPalette:
             elapsed_ms = (time.perf_counter() - self._apply_started_at) * 1000.0
             if elapsed_ms >= apply_status_timeout_ms(self.apply_controller.activeEffect):
                 # reset() re-enables the widgets through _on_apply_state_changed.
+                name = (self.apply_controller.activeEffect or {}).get("name", "")
                 self.apply_controller.reset()
                 self.view_model.set_status_override(tr("status_no_response"))
+                self._notify_if_closed(f"{name}: {tr('status_no_response')}" if name else tr("status_no_response"))
                 self.window.focusSearch()
                 return
         self._apply_poll_job = self.root.after(APPLY_STATUS_POLL_MS, self._poll_apply_status)
@@ -3065,13 +3400,115 @@ class QtEffectPalette:
     def _begin_apply(self, effect: dict):
         action = self._apply_action_label(effect)
         name = effect.get("name", "")
+        suffix = ""
+        if effect.get("type") == "transition_video":
+            placement = str(effect.get("transitionPlacement") or "").upper()
+            if placement == "END":
+                suffix = f" ({tr('transition_pos_end')})"
+            elif placement == "BOTH":
+                suffix = f" ({tr('transition_pos_both')})"
         self.apply_controller.begin(effect)
-        self._set_apply_busy(True, f"{action}: {name}")
+        self._set_apply_busy(True, f"{action}: {name}{suffix}")
         self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         if effect.get("type") in {"project_item", "generic_item", "favorite_item"}:
             self._begin_apply_with_track_check(effect)
             return
+        if effect.get("type") == "preset" and self._can_apply_preset_natively():
+            self._begin_native_preset_apply(effect)
+            return
         self._dispatch_apply(effect)
+
+    def _can_apply_preset_natively(self) -> bool:
+        return bool(
+            IS_WINDOWS
+            and getattr(self, "native_preset_apply_enabled", True)
+            and getattr(self, "native_preset_applicator", None) is not None
+            and self.window_controller is not None
+            and self.window_controller.previous_handle
+        )
+
+    def _begin_native_preset_apply(self, effect: dict) -> None:
+        """Apply a preset natively via Premiere's Paste Attributes clipboard XML; fall back to UXP."""
+        premiere_hwnd = self.window_controller.previous_handle
+        applicator = self.native_preset_applicator
+        preset_name = str(effect.get("name") or "").strip()
+        preset_category = str(effect.get("category") or "").strip()
+        adapter = getattr(self, "execution_adapter", None)
+        preferred_version = getattr(adapter, "host_version", None) if adapter is not None else None
+
+        # Query selection count on the Qt main thread (QWebSocket lives on the main thread).
+        selected_count = None
+        if adapter is not None and hasattr(adapter, "selected_clip_count"):
+            try:
+                selected_count = adapter.selected_clip_count(timeout_ms=700)
+            except Exception:
+                selected_count = None
+
+        if selected_count == 0:
+            self._set_apply_busy(False)
+            msg = tr("status_no_selected_clips")
+            self.view_model.set_status_override(msg)
+            self._notify_if_closed(f"{preset_name}: {msg}" if preset_name else msg)
+            return
+
+        # Hide the palette immediately so Paste Attributes dialog appears cleanly on top of Premiere.
+        if self.is_open:
+            self.hide()
+            try:
+                self.window.hide()
+                self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            except Exception:
+                pass
+
+        def open_paste_attributes() -> bool:
+            shortcut, _ = find_premiere_command_shortcut("cmd.edit.pasteattributes")
+            if shortcut is not None:
+                return send_native_shortcut(shortcut)
+            # Default Premiere Pro shortcut for Edit > Paste Attributes is Ctrl+Alt+V.
+            return send_native_shortcut(PremiereCommandShortcut(vk=0x56, ctrl=True, alt=True))
+
+        def focus_timeline_panel() -> bool:
+            shortcut, _ = find_premiere_command_shortcut("cmd.window.timelines")
+            if shortcut is not None:
+                return send_native_shortcut(shortcut)
+            # Default Premiere Pro shortcut for Window > Timelines is Shift+3.
+            return send_native_shortcut(PremiereCommandShortcut(vk=0x33, shift=True))
+
+        def worker() -> None:
+            try:
+                result = applicator.apply_preset(
+                    premiere_hwnd=premiere_hwnd,
+                    preset_name=preset_name,
+                    preset_category=preset_category,
+                    selected_clip_count=selected_count,
+                    preferred_version=preferred_version,
+                    paste_attributes_shortcut=open_paste_attributes,
+                    focus_timeline_shortcut=focus_timeline_panel,
+                )
+            except Exception as exc:
+                print(f"[NativePreset] EXCEPTION: {exc!r}")
+                app_log.log_exception("Native preset apply failed", exc)
+                result = None
+
+            def finish():
+                if result is not None and result.ok:
+                    self._set_apply_busy(False)
+                    done_msg = tr("status_applied", name=preset_name)
+                    self.view_model.set_status_override(done_msg)
+                    self._notify_if_closed(done_msg)
+                    return
+                if result is None or result.fallback_recommended:
+                    # Seamless fallback to UXP preset reconstruction.
+                    self._dispatch_apply(effect)
+                    return
+                self._set_apply_busy(False)
+                err_msg = tr("status_send_failed")
+                self.view_model.set_status_override(err_msg)
+                self._notify_if_closed(f"{preset_name}: {err_msg}" if preset_name else err_msg)
+
+            self.root.post(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _begin_apply_with_track_check(self, effect: dict):
         """Pre-flight a free Timeline track; drive Premiere's own "Add Tracks..." dialog first if needed."""
@@ -3117,6 +3554,7 @@ class QtEffectPalette:
             # reset() re-enables the widgets through _on_apply_state_changed.
             self.apply_controller.reset()
             self.view_model.set_status_override(tr("status_send_failed"))
+            self._notify_if_closed(tr("status_send_failed"))
             app_log.log_exception("Apply command failed", exc)
             return
         self.apply_controller.set_command_timestamp(command_timestamp)
@@ -3166,11 +3604,15 @@ class QtEffectPalette:
             return False
         shortcut, shortcut_file = find_premiere_command_shortcut("cmd.clip.nestify")
         if shortcut is None:
-            self.view_model.set_status_override(tr("status_shortcut_unavailable"))
+            message = tr("status_shortcut_unavailable")
+            self.view_model.set_status_override(message)
+            self._notify_if_closed(message)
             return True
         premiere_hwnd = self.window_controller.previous_handle
         if not premiere_hwnd:
-            self.view_model.set_status_override(tr("status_premiere_window_unavailable"))
+            message = tr("status_premiere_window_unavailable")
+            self.view_model.set_status_override(message)
+            self._notify_if_closed(message)
             return True
 
         adapter = self.execution_adapter
@@ -3195,7 +3637,12 @@ class QtEffectPalette:
             def dispatch():
                 sent = send_native_shortcut(shortcut)
                 if sent:
-                    schedule_native_nest_dialog_confirmation(self, premiere_hwnd, nest_name, on_confirmed=on_dialog_confirmed)
+                    # The plugin names the nest and its clips once it exists; the dialog is only typed
+                    # into when there is no plugin to do that (the snapshot above failed).
+                    schedule_native_nest_dialog_confirmation(
+                        self, premiere_hwnd, nest_name, on_confirmed=on_dialog_confirmed,
+                        type_name=baseline_guids is None,
+                    )
 
             dispatch_when_window_foreground(self, premiere_hwnd, dispatch, action="nest")
 
@@ -3210,11 +3657,15 @@ class QtEffectPalette:
         command_name = f"cmd.edit.label.{label_index}" if label_index is not None else "cmd.edit.labelgroup"
         shortcut, shortcut_file = find_premiere_command_shortcut(command_name)
         if shortcut is None:
-            self.view_model.set_status_override(tr("status_label_shortcut_unavailable"))
+            message = tr("status_label_shortcut_unavailable")
+            self.view_model.set_status_override(message)
+            self._notify_if_closed(message)
             return True
         premiere_hwnd = self.window_controller.previous_handle
         if not premiere_hwnd:
-            self.view_model.set_status_override(tr("status_premiere_window_unavailable"))
+            message = tr("status_premiere_window_unavailable")
+            self.view_model.set_status_override(message)
+            self._notify_if_closed(message)
             return True
 
         self.hide()
@@ -3228,7 +3679,10 @@ class QtEffectPalette:
         self.root.after(CLOSE_ANIMATION_MS + 40, focus_then_send)
         return True
 
-    def _apply_selected(self):
+    def _apply_selected_with_placement(self, placement: str):
+        self._apply_selected(transition_placement=placement)
+
+    def _apply_selected(self, transition_placement: str | None = None):
         if self.apply_controller.state in {"busy", "success"}:
             return
         effect = self._selected_payload()
@@ -3239,6 +3693,11 @@ class QtEffectPalette:
             return
         if self._execute_label_action(effect):
             return
+        if (
+            effect.get("type") == "transition_video"
+            and transition_placement in {"START", "END", "BOTH"}
+        ):
+            effect = dict(effect, transitionPlacement=transition_placement)
         self._begin_apply(effect)
 
     def on_language_changed(self):
@@ -3268,16 +3727,67 @@ class QtEffectPalette:
         self.loader.request_refresh(self.root, self._on_loader_snapshot_ready, force=True)
 
     def _on_loader_snapshot_ready(self, snapshot: LoaderSnapshot):
+        global _ACTIVE_PREMIERE_VERSION
         print(f"[Watcher] Lista atualizada - {snapshot.count} efeitos")
+        adapter_diag = self.execution_adapter.diagnostics() if hasattr(self.execution_adapter, "diagnostics") else {}
+        if adapter_diag.get("premiere_version"):
+            _ACTIVE_PREMIERE_VERSION = str(adapter_diag["premiere_version"])
         # The QML dot binds to vm.connectionState; there is no indicator to poke.
         self.view_model.set_connection_state(snapshot.connection_state)
         diagnostics = getattr(self, "diagnostics_settings", None)
         if diagnostics is not None and self.app_window is not None and self.app_window.isVisible():
             diagnostics.refresh()  # the catalog row changes with every reload
+        general = getattr(self, "general_settings", None)
+        if general is not None and self.app_window is not None and self.app_window.isVisible():
+            general._refresh_favorites()
         if self.is_open:
             self._refresh_list()
 
+    def schedule_configure_premiere_bindings(self) -> None:
+        """Wait until Premiere exits, then configure missing `.kys` bindings automatically."""
+        if self._bindings_wait_job is not None:
+            self.root.after_cancel(self._bindings_wait_job)
+            self._bindings_wait_job = None
+
+        def poll():
+            self._bindings_wait_job = None
+            if premiere_is_running():
+                self._bindings_wait_job = self.root.after(2000, poll)
+                return
+            kys_file = find_premiere_kys_file()
+            note = ""
+            if kys_file is None:
+                note = tr("diag_bindings_no_profile")
+            else:
+                try:
+                    result = premiere_kys.configure_kys_file(kys_file)
+                    invalidate_label_preferences_cache()
+                    added = int(result.get("added", 0))
+                    note = (
+                        tr("diag_bindings_configured", added=added, profile=kys_file.name)
+                        if added > 0 else tr("diag_bindings_already_ok")
+                    )
+                except Exception as exc:
+                    app_log.log_exception("Deferred Premiere .kys configuration failed", exc)
+                    note = tr("diag_bindings_failed", error=str(exc))
+            tray = getattr(self, "tray", None)
+            if tray is not None and note:
+                tray.notify(note)
+            diagnostics = getattr(self, "diagnostics_settings", None)
+            if diagnostics is not None:
+                diagnostics._notes["premiere_bindings"] = note
+                diagnostics.refresh()
+
+        self._bindings_wait_job = self.root.after(2000, poll)
+
     def schedule_data_refresh(self):
+        """Called by the file watcher, on watchdog's own thread. Qt timers may only be stopped
+        from the thread that owns them (cancelling from here was refused with "killTimer:
+        Timers cannot be stopped from another thread", so a burst of catalog writes reloaded once
+        per event), so the work is handed to the UI thread."""
+        self.root.post(self._schedule_data_refresh_on_ui)
+
+    def _schedule_data_refresh_on_ui(self):
         if self._data_refresh_job is not None:
             self.root.after_cancel(self._data_refresh_job)
         self._data_refresh_job = self.root.after(RELOAD_COALESCE_MS, self._consume_data_refresh)
@@ -3286,6 +3796,22 @@ class QtEffectPalette:
         self._data_refresh_job = None
         self.loader.request_refresh(self.root, self._on_loader_snapshot_ready)
 
+    def schedule_prfpset_refresh(self):
+        """Called by watchdog when the user's .prfpset file changes in Premiere's profile."""
+        self.root.post(self._schedule_prfpset_refresh_on_ui)
+
+    def _schedule_prfpset_refresh_on_ui(self):
+        if self._prfpset_refresh_job is not None:
+            self.root.after_cancel(self._prfpset_refresh_job)
+        self._prfpset_refresh_job = self.root.after(PRFSET_RELOAD_COALESCE_MS, self._consume_prfpset_refresh)
+
+    def _consume_prfpset_refresh(self):
+        self._prfpset_refresh_job = None
+        print("[Presets] .prfpset alterado - atualizando catálogo...")
+        refresh = getattr(self.execution_adapter, "refresh_effect_presets", None)
+        if callable(refresh):
+            refresh()
+
     def _start_file_watcher(self):
         self.loader.paths.data_dir.mkdir(parents=True, exist_ok=True)
         if HAS_WATCHDOG:
@@ -3293,6 +3819,13 @@ class QtEffectPalette:
             self._data_observer = Observer()
             for directory in watched_data_directories(self.loader.paths):
                 self._data_observer.schedule(handler, str(directory), recursive=False)
+            if HAS_UXP_ADAPTER and not os.environ.get("FX_PALETTE_DATA_DIR"):
+                try:
+                    prfpset_handler = PrfpsetFileChangeHandler(self, "Effect Presets and Custom Items.prfpset")
+                    for profile_dir in find_all_prfpset_dirs():
+                        self._data_observer.schedule(prfpset_handler, str(profile_dir), recursive=False)
+                except Exception as exc:
+                    app_log.log_exception("Failed to watch .prfpset directory", exc)
             self._data_observer.start()
             return
 
@@ -3304,9 +3837,9 @@ class QtEffectPalette:
         self._watch_job = self.root.after(int(WATCH_INTERVAL * 1000), watch)
 
     def _anchor_window_to_pointer(self):
-        screen = self.app.primaryScreen()
-        available = screen.availableGeometry() if screen else QtCore.QRect(0, 0, 1920, 1080)
         pointer = QtGui.QCursor.pos()
+        screen = self.app.screenAt(pointer) or self.app.primaryScreen()
+        available = screen.availableGeometry() if screen else QtCore.QRect(0, 0, 1920, 1080)
         self.window_controller.anchor_to_pointer(
             pointer=(pointer.x(), pointer.y()),
             available=(available.x(), available.y(), available.width(), available.height()),
@@ -3352,10 +3885,16 @@ class QtEffectPalette:
         self.window.playOpen()
         self._refresh_list()
         self._force_focus_attempt()
+        # Project items are read inside Premiere, which is costly, so the plugin is no longer polled
+        # every few seconds: it is asked when the palette opens, and the list updates when it answers.
+        refresh_live = getattr(self.execution_adapter, "refresh_live_catalogs", None)
+        if callable(refresh_live):
+            refresh_live()
 
     def hide(self):
-        if self.apply_controller.busy:
-            return
+        # Hiding never cancels an apply in flight: the poll keeps running and its result still
+        # lands in the status strip. Refusing to hide here pinned a stuck apply (up to 45 s for a
+        # generic item) on top of Premiere with no way out.
         if not self.is_open:
             return
         if self.window.property("nestPanelOpen"):
@@ -3391,7 +3930,9 @@ class QtEffectPalette:
         self.general_settings.refresh()  # start-up or language may have changed elsewhere
         if self.app_window is None:
             self.app_window = self.qml_host.load_app_window(self._app_window_context())
-            self._shortcut_capture = install_shortcut_capture(self.app_window, self.shortcuts_settings)
+            self._shortcut_capture = install_shortcut_capture(
+                self.app_window, self.general_settings, self.shortcuts_settings
+            )
         else:
             self.shortcuts_settings.refresh()  # catalogs, aliases or Premiere's profile may have changed
             self.aliases_settings.refresh_targets()
@@ -3423,13 +3964,19 @@ class QtEffectPalette:
             self.aliases_settings.flush()
         if self.window_controller is not None:
             self.window_controller.cancel_focus_attempts()
+        if getattr(self, "margin_pass_through", None) is not None:
+            self.margin_pass_through.stop()
+        if getattr(self, "_app_window_chrome", None) is not None:
+            self._app_window_chrome.detach()
+            self._app_window_chrome = None
         for job_name in (
             "_watch_job",
             "_data_refresh_job",
+            "_prfpset_refresh_job",
             "_search_job",
-            "_render_chunk_job",
             "_apply_poll_job",
             "_apply_close_job",
+            "_bindings_wait_job",
         ):
             job = getattr(self, job_name, None)
             if job is not None:
@@ -3442,6 +3989,8 @@ class QtEffectPalette:
             except Exception:
                 pass
             self._data_observer = None
+        if getattr(self, "qml_host", None) is not None:
+            self.qml_host.shutdown()
 
     def run(self):
         self.root.mainloop()
@@ -3494,6 +4043,15 @@ class SystemTrayController:
         # pystray calls this on its own thread; the palette lives on the Qt thread.
         self._run_on_ui(self.palette.on_language_changed)
         self.refresh_menu()
+
+    def notify(self, message: str) -> None:
+        """A balloon from the tray icon, for what a shortcut could not do with no palette open."""
+        if self.icon is None:
+            return
+        try:
+            self.icon.notify(message, "FX.palette")
+        except Exception as exc:
+            app_log.log_exception("System tray notification failed", exc)
 
     def refresh_menu(self):
         """Re-read the menu's labels (they are callables over tr())."""
@@ -3582,24 +4140,31 @@ class HotkeyListener:
         self._foreground_proc = None
 
     def _build_specs(self) -> list[HotkeySpec]:
+        core = load_core_shortcuts()
+        palette_parsed = parse_hotkey_shortcut(core["paletteShortcut"]) or (MOD_CONTROL | MOD_NOREPEAT, VK_SPACE)
         specs = [
             HotkeySpec(
                 id=1,
                 name="toggle_palette",
-                modifiers=MOD_CONTROL | MOD_NOREPEAT,
-                vk=VK_SPACE,
+                modifiers=palette_parsed[0],
+                vk=palette_parsed[1],
                 requires_premiere_focus=True,
                 callback_name="toggle_palette",
             ),
-            HotkeySpec(
-                id=3,
-                name="quit",
-                modifiers=MOD_CONTROL | MOD_NOREPEAT,
-                vk=VK_Q,
-                requires_premiere_focus=False,
-                callback_name="quit",
-            ),
         ]
+        if core["quitShortcut"]:
+            quit_parsed = parse_hotkey_shortcut(core["quitShortcut"])
+            if quit_parsed is not None:
+                specs.append(
+                    HotkeySpec(
+                        id=3,
+                        name="quit",
+                        modifiers=quit_parsed[0],
+                        vk=quit_parsed[1],
+                        requires_premiere_focus=False,
+                        callback_name="quit",
+                    )
+                )
         specs.extend(load_custom_hotkey_specs())
         return specs
 
@@ -3610,7 +4175,7 @@ class HotkeyListener:
         if spec.callback_name == "toggle_palette":
             self.palette.toggle()
         elif spec.callback_name == "quit":
-            print("[App] Encerrando via Ctrl+Q...")
+            print("[App] Encerrando via atalho...")
             self.palette.request_exit()
         elif spec.callback_name == "custom_action" and spec.action:
             try:
@@ -3734,7 +4299,8 @@ class HotkeyListener:
 
             self._ready_event.set()
             if 1 in self._registered_hotkey_ids:
-                print("[Hotkey] Ctrl+Espaco ativo via RegisterHotKey")
+                palette_sc = load_core_shortcuts()["paletteShortcut"]
+                print(f"[Hotkey] {palette_sc} ativo via RegisterHotKey")
 
             while not self._stopping:
                 result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
@@ -3778,12 +4344,9 @@ class HotkeyListener:
             self._start_fallback_backend()
 
     def _fallback_bindings(self):
-        bindings = {
-            "<ctrl>+<space>": lambda: self._schedule_dispatch(self._specs_by_id[1]),
-            "<ctrl>+q": lambda: self._schedule_dispatch(self._specs_by_id[3]),
-        }
+        bindings = {}
         for spec in self._specs:
-            if spec.callback_name == "custom_action":
+            if spec.callback_name in {"toggle_palette", "quit", "custom_action"}:
                 combination = hotkey_spec_to_pynput(spec)
                 if combination is not None:
                     bindings[combination] = lambda spec=spec: self._schedule_dispatch(spec)
@@ -3825,6 +4388,10 @@ class HotkeyListener:
         return tuple(sorted(spec_id - CUSTOM_HOTKEY_START_ID for spec_id in self._failed_spec_ids
                             if spec_id >= CUSTOM_HOTKEY_START_ID))
 
+    def core_shortcut_failures(self) -> tuple[bool, bool]:
+        """Whether Windows refused the open-palette (1) or quit (3) global shortcut."""
+        return (1 in self._failed_spec_ids, 3 in self._failed_spec_ids)
+
     def stop(self):
         self._stopping = True
         if self._thread is not None:
@@ -3862,17 +4429,20 @@ def run_smoke_test(report_path: Path) -> int:
               "qml_warnings": [], "error": ""}
     palette = None
     try:
-        palette = create_palette()
-        window = palette.qml_host.load_app_window(palette._app_window_context())
-        if window is None:
-            report["error"] = "AppWindow.qml did not load"
+        if not HAS_UXP_ADAPTER or PremiereUxpExecutionAdapter is None:
+            report["error"] = "UXP execution adapter failed to import"
         else:
-            for section in ("general", "shortcuts", "aliases", "diagnostics"):
-                window.showSection(section)
-                palette.app.processEvents()
-                if window.property("section") == section:
-                    report["sections"].append(section)
-        report["qml_warnings"] = [str(warning) for warning in palette.qml_host.warnings]
+            palette = create_palette()
+            window = palette.qml_host.load_app_window(palette._app_window_context())
+            if window is None:
+                report["error"] = "AppWindow.qml did not load"
+            else:
+                for section in ("general", "shortcuts", "aliases", "diagnostics"):
+                    window.showSection(section)
+                    palette.app.processEvents()
+                    if window.property("section") == section:
+                        report["sections"].append(section)
+            report["qml_warnings"] = [str(warning) for warning in palette.qml_host.warnings]
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     finally:

@@ -11,10 +11,17 @@ The execution adapter is stubbed so this never talks to a running Premiere.
 from __future__ import annotations
 
 import os
+import sys
 import time
 import unittest
+from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+_TESTS_DIR = Path(__file__).resolve().parent
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
+from _test_env import ensure_isolated_test_env
+
+ensure_isolated_test_env()
 
 import app
 
@@ -24,6 +31,11 @@ class StubAdapter:
 
     def __init__(self):
         self.sent = []
+        self.live_refreshes = 0
+
+    def refresh_live_catalogs(self):
+        self.live_refreshes += 1
+        return True
 
     def is_success(self, status):
         return status == "done"
@@ -227,8 +239,8 @@ class PaletteBootTests(unittest.TestCase):
         self.palette.show_app_window("diagnostics")
         self._settle(0.1)
         keys = [row["key"] for row in self.palette.diagnostics_settings.model.rows()]
-        self.assertEqual(keys, ["premiere", "catalog", "uxp_transport", "shortcut_profile", "global_shortcuts",
-                                "executor", "preset_catalog"])
+        self.assertEqual(keys, ["premiere", "catalog", "uxp_transport", "shortcut_profile", "premiere_bindings",
+                                "global_shortcuts", "executor", "preset_catalog"])
         self.palette.app_window.hide()
 
     def test_confirming_the_nest_panel_takes_the_resolved_route(self):
@@ -306,9 +318,90 @@ class PaletteBootTests(unittest.TestCase):
         self.assertEqual(self.palette.apply_controller.state, "error")
         self.assertTrue(self.palette.view_model.statusText)
 
+    def test_opening_the_palette_asks_for_a_fresh_read_of_the_project(self):
+        # The background poll is slow now; opening the palette is what keeps project items fresh.
+        before = self.palette.execution_adapter.live_refreshes
+        self.palette.show()
+        self._settle(0.1)
+        self.assertEqual(self.palette.execution_adapter.live_refreshes, before + 1)
+        self.palette.hide()
+        self._settle()
+
+    def test_a_burst_of_file_events_from_the_watcher_thread_refreshes_once(self):
+        # watchdog calls schedule_data_refresh on its own thread. It used to cancel the pending
+        # timer from there: Qt refuses to stop a timer from another thread ("killTimer: Timers
+        # cannot be stopped from another thread"), so the cancel did nothing and every event of
+        # a burst of catalog writes triggered its own reload.
+        import threading
+        from unittest import mock
+        from PySide6 import QtCore
+
+        messages = []
+        previous = QtCore.qInstallMessageHandler(lambda mode, ctx, msg: messages.append(msg))
+        try:
+            with mock.patch.object(self.palette.loader, "request_refresh") as refresh:
+                def watcher():
+                    for _ in range(5):
+                        self.palette.schedule_data_refresh()
+                        time.sleep(0.005)
+
+                thread = threading.Thread(target=watcher)
+                thread.start()
+                while thread.is_alive():  # the UI thread keeps running while the watcher fires
+                    self.palette.app.processEvents()
+                    time.sleep(0.001)
+                self._settle(0.6)
+            self.assertEqual(refresh.call_count, 1, "one burst, one reload")
+        finally:
+            QtCore.qInstallMessageHandler(previous)
+        self.assertEqual([m for m in messages if "killTimer" in m or "another thread" in m], [])
+
     def test_manual_refresh_does_not_raise(self):
         self.palette._manual_refresh()
         self._settle(0.1)
+
+    def test_open_search_shortcut_fills_the_query(self):
+        # The "Open FX.palette" command every user can bind, and any alias-style open_search action.
+        raised = []
+        original_hook = sys.excepthook
+        sys.excepthook = lambda t, v, tb: raised.append(f"{t.__name__}: {v}")
+        try:
+            app.execute_configured_hotkey_action(self.palette, {"type": "open_search", "query": "blur"})
+            self._settle()
+        finally:
+            sys.excepthook = original_hook
+        self.assertEqual(raised, [])
+        self.assertTrue(self.palette.is_open)
+        self.assertEqual(self.palette.window.property("searchText"), "blur")
+        self.assertGreater(self.palette.view_model.results.rowCount(), 0)
+        self.palette.hide()
+        self._settle()
+
+    def test_the_palette_can_be_dismissed_while_an_apply_is_in_flight(self):
+        # A stuck apply (up to 45 s for a generic item) must not pin the palette over Premiere.
+        self.palette.show()
+        self._settle()
+        self.palette.apply_controller.begin({"name": "Bars and Tone", "type": "generic_item"})
+        try:
+            self.palette.hide()
+            self._settle()
+            self.assertFalse(self.palette.is_open)
+            self.assertTrue(self.palette.apply_controller.busy, "hiding must not cancel the apply itself")
+        finally:
+            self.palette.apply_controller.reset()
+
+    def test_a_failed_apply_shows_the_plugins_own_message(self):
+        from unittest import mock
+        adapter = self.palette.execution_adapter
+        message = "Select at least one video clip in the Timeline."
+        self.palette.apply_controller.begin({"name": "Gaussian Blur", "type": "video"}, 43.0)
+        try:
+            with mock.patch.object(adapter, "last_error_message", return_value=message, create=True):
+                self.palette._complete_apply("error_execution_failed")
+            self.assertEqual(self.palette.apply_controller.state, "error")
+            self.assertIn(message, self.palette.view_model.statusText)
+        finally:
+            self.palette.apply_controller.reset()
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -28,6 +29,11 @@ from PySide6.QtWebSockets import QWebSocketServer
 
 TRANSPORT_PORT = 58756
 TRANSPORT_TOKEN = "fxpalette-uxp-transport-v1-2eaf1cf6a94b4a5b8f0e3b7c9a5d6e21"
+
+# A connection has this long to say hello with the token, and only this many may be waiting to:
+# until it does it is nobody, and must not disturb the plugin that already is somebody.
+AUTH_TIMEOUT_MS = 5000
+MAX_UNAUTHENTICATED = 8
 
 REQUEST_TIMEOUT_SECONDS = 5.0
 # Per-effect-type deadlines, and the single source of truth for them: app.py's own
@@ -46,9 +52,21 @@ REQUEST_TIMEOUT_SECONDS = 5.0
 # "preset": reconstructEasing (on by default) writes one keyframe per frame across an animated
 # parameter's whole duration, each its own createKeyframe/position/setTemporalInterpolationMode
 # call - a preset with many animated parameters over several seconds can need thousands of these.
+#
+# "favorite_item": imports media (Project.importFiles) or a whole sequence (importSequences) when
+# the favorite is not in the project yet - measured at ~0.2 s for a 14 KB mp3, but a large or
+# network-hosted file takes seconds, and the flat default reported "no response" for work the
+# plugin was still doing (a retry then inserted twice). "timeline_action" is the API Nest
+# (createSubsequence, rename + replace, bin move: several transactions). "project_item" scans
+# every track twice around the insertion (measured 12 ms on a two-clip timeline; it grows with
+# the number of clips). The numbers for these three are generous bounds, not measurements of
+# the worst case: a longer deadline only costs time when a request is genuinely stuck.
 EFFECT_TIMEOUT_SECONDS = {
     "generic_item": 45.0,
     "preset": 30.0,
+    "favorite_item": 30.0,
+    "timeline_action": 20.0,
+    "project_item": 10.0,
 }
 PENDING_RETENTION_SECONDS = 60.0
 CATALOG_REQUEST_ID = "uxp-adapter-video-catalog"
@@ -60,30 +78,50 @@ EFFECT_PRESET_CATALOG_REQUEST_ID = "uxp-adapter-effect-presets"
 # the one currently open in Premiere (index.js's readFavoritesCatalog) - re-requested on a timer
 # instead of once per connection so a favorite curated mid-session (open the template project, add
 # one, switch back) shows up without needing the plugin to reload.
-FAVORITES_REFRESH_INTERVAL_MS = 5000
+FAVORITES_REFRESH_INTERVAL_MS = 30000
 # Project items reflect whatever the user is actively editing right now (media imported, sequences
 # created) - unlike favorites/presets/effects, which only change when the user deliberately curates
 # them, this needs to stay live throughout a normal editing session.
-PROJECT_ITEMS_REFRESH_INTERVAL_MS = 5000
+PROJECT_ITEMS_REFRESH_INTERVAL_MS = 30000
+# Each of these scans walks the whole project through the host (about three host calls per item), so
+# the timers above are only a safety net: the palette asks for a fresh read when it opens
+# (refresh_live_catalogs), which is both fresher than a timer and costs nothing while idle. That
+# request is held to this gap, and a scan is never sent while the previous one is unanswered
+# (a lost one is given up on after INFLIGHT_STUCK_SECONDS).
+LIVE_REFRESH_MIN_GAP_MS = 1500
+INFLIGHT_STUCK_SECONDS = 20.0
+
+def _data_dir() -> Path:
+    override = os.environ.get("FX_PALETTE_DATA_DIR", "").strip()
+    if override:
+        return Path(override)
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "data"
+    return Path(__file__).resolve().parent / "data"
+
+
+_DATA_DIR = _data_dir()
 
 # Written by this adapter from the plugin's own catalog and read back by EffectsLoader, so the
 # palette lists exactly the transitions UXP can actually apply, each carrying its exact matchName.
-UXP_TRANSITIONS_FILE = Path(__file__).resolve().parent / "data" / "uxp_video_transitions.json"
+UXP_TRANSITIONS_FILE = _DATA_DIR / "uxp_video_transitions.json"
 # Written by this adapter from the plugin's own FX.palette_Favorites scan - replaces the CEP
 # worker's premiere_favorites.json the same way UXP_TRANSITIONS_FILE replaces the CEP transition
 # export, once index.js has ever seen the template project open and reported at least one item.
-UXP_FAVORITES_FILE = Path(__file__).resolve().parent / "data" / "uxp_favorites.json"
+UXP_FAVORITES_FILE = _DATA_DIR / "uxp_favorites.json"
 # Written from index.js's readVideoEffectCatalog/readAudioFilterFactory.getDisplayNames() response -
 # replaces the CEP worker's QE-DOM-sourced premiere_effects.json (video + audio filters only; video/
 # audio transitions already have their own separate UXP-native catalogs).
-UXP_EFFECTS_FILE = Path(__file__).resolve().parent / "data" / "uxp_effects.json"
+UXP_EFFECTS_FILE = _DATA_DIR / "uxp_effects.json"
 # Written from index.js's readProjectItemCatalog - replaces premiere_project_items.json.
-UXP_PROJECT_ITEMS_FILE = Path(__file__).resolve().parent / "data" / "uxp_project_items.json"
+UXP_PROJECT_ITEMS_FILE = _DATA_DIR / "uxp_project_items.json"
 # Written from index.js's readEffectPresetCatalog, itself sourced from whatever .prfpset the user
 # already granted this plugin persistent access to (importPrfpsetCatalog's one-time picker,
 # restored silently via restoreImportedPresetCatalogFromToken on every plugin load since) - replaces
 # premiere_presets.json's CEP-side filesystem auto-scan, which UXP has no silent equivalent for.
-UXP_PRESETS_FILE = Path(__file__).resolve().parent / "data" / "uxp_presets.json"
+UXP_PRESETS_FILE = _DATA_DIR / "uxp_presets.json"
+# User-curated local media favorites managed from Settings > General.
+UXP_CUSTOM_FAVORITES_FILE = _DATA_DIR / "custom_favorites.json"
 
 # On: the plugin rebuilds each animated parameter's curve from the .prfpset's own
 # speed/influence fields and frame-samples it, measured indistinguishable from a manual
@@ -219,7 +257,20 @@ def _error_code_to_status(code) -> str:
     return "error_" + str(code).lower()
 
 
-def find_prfpset_file() -> Path | None:
+def find_all_prfpset_dirs() -> list[Path]:
+    """Return every Premiere Profile-* directory that may hold an Effect Presets and Custom Items.prfpset."""
+    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
+    root = documents / "Adobe" / "Premiere Pro"
+    if not root.exists():
+        return []
+    try:
+        dirs = [p for p in root.glob("*/Profile-*") if p.is_dir()]
+        return sorted(dirs, key=lambda p: p.parent.name, reverse=True)
+    except OSError:
+        return []
+
+
+def find_prfpset_file(preferred_version: str | None = None) -> Path | None:
     """Locate the user's "Effect Presets and Custom Items.prfpset", mirroring the stable CEP
     product's own bridge.js::findPresetFile() - same well-known layout
     (Documents/Adobe/Premiere Pro/<version>/Profile-<name>/Effect Presets and Custom Items.prfpset).
@@ -238,7 +289,15 @@ def find_prfpset_file() -> Path | None:
         )
     except OSError:
         return None
-    return candidates[0] if candidates else None
+    if not candidates:
+        return None
+    if preferred_version:
+        major = str(preferred_version).strip().split(".", 1)[0]
+        if major:
+            matched = [p for p in candidates if p.parents[1].name.startswith(f"{major}.")]
+            if matched:
+                return matched[0]
+    return candidates[0]
 
 
 class PremiereUxpExecutionAdapter(QtCore.QObject):
@@ -254,6 +313,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         )
         self._client = None
         self._authenticated = False
+        self._unauthenticated: list = []  # sockets that have connected but not yet said hello
         self._pending: dict[str, dict] = {}
         self._video_match_names_by_display: dict[str, str] = {}
         self._transition_match_names_by_label: dict[str, str] = {}
@@ -263,6 +323,11 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         # (favorites and project items are re-read every few seconds) is not rewritten to disk -
         # each rewrite also fired the palette's file watcher and a full search-index rebuild.
         self._last_written: dict[Path, str] = {}
+        self._last_live_refresh = 0.0
+        self._blocking_seq = 0
+        self._premiere_version: str | None = None
+        self._template_project_path: str | None = None
+        self._last_prfpset_stat: tuple[Path, int, int] | None = None
         self._reset_connection_log_state()
         # None until the first catalog.effectPresets.read round-trip settles (including its one
         # retry) - surfaced in diagnostics() so the settings center can tell the user a preset
@@ -288,6 +353,8 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         self._favorites_last_error_code = None
         self._favorites_last_logged_count = None
         self._project_items_last_count = None
+        self._project_items_sent_at = None
+        self._favorites_sent_at = None
 
     # ---- connection lifecycle -------------------------------------------------
 
@@ -295,53 +362,89 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         socket = self._server.nextPendingConnection()
         if socket is None:
             return
-        previous = self._client
-        self._client = socket
-        self._authenticated = False
-        self._catalog_requested = False
-        self._effect_preset_retry_scheduled = False
-        self._reset_connection_log_state()
+        if len(self._unauthenticated) >= MAX_UNAUTHENTICATED:
+            socket.disconnected.connect(socket.deleteLater)
+            socket.close()
+            return
+        # The live plugin stays the live plugin until this socket proves itself with the token
+        # (see _handle_hello): anything on this machine can open the port, and a connection that
+        # never says hello must not be able to drop the real one.
+        self._unauthenticated.append(socket)
         socket.textMessageReceived.connect(lambda raw, ws=socket: self._on_message(raw, ws))
         socket.disconnected.connect(lambda ws=socket: self._on_disconnected(ws))
+        QtCore.QTimer.singleShot(AUTH_TIMEOUT_MS, lambda ws=socket: self._drop_if_unauthenticated(ws))
+
+    def _drop_if_unauthenticated(self, socket):
+        if socket in self._unauthenticated:
+            self._unauthenticated.remove(socket)
+            socket.close()
+
+    def _handle_hello(self, socket, message: dict):
+        self._unauthenticated.remove(socket)
+        if not (message.get("type") == "hello" and message.get("token") == TRANSPORT_TOKEN):
+            socket.close()
+            return
+        previous = self._client
+        self._client = socket
+        self._authenticated = True
+        self._catalog_requested = False
+        self._effect_preset_retry_scheduled = False
+        self._last_prfpset_stat = None
+        host_version = message.get("hostVersion")
+        self._premiere_version = str(host_version).strip() or None if host_version else None
+        self._favorites_timer.stop()
+        self._project_items_timer.stop()
+        self._reset_connection_log_state()
+        print("[UXP adapter] UXP plugin connected and authenticated over ws://localhost:"
+              f"{self._port}", flush=True)
+        self._send({"type": "hello-ack", "ok": True})
+        self._request_catalogs()
         if previous is not None:
             # A plugin reload reconnects before the old socket has finished closing. Closing it
             # here fires its disconnected signal *after* the new client was installed above, so
             # _on_disconnected must check which socket it is being told about.
             try:
+                # Tell it why, so it waits before reconnecting: two live plugins (the installed one
+                # and one loaded from the Developer Tool) would otherwise knock each other off
+                # every half second, losing the request in flight on each switch.
+                previous.sendTextMessage(json.dumps({"type": "superseded"}))
                 previous.close()
             except Exception:
                 pass
 
     def _on_disconnected(self, socket=None):
+        if socket in self._unauthenticated:
+            self._unauthenticated.remove(socket)  # it never got to be the plugin
+            return
         if socket is not None and socket is not self._client:
             return  # a superseded connection; the live one is unaffected
         self._client = None
         self._authenticated = False
         self._catalog_requested = False
+        self._premiere_version = None
         self._favorites_timer.stop()
         self._project_items_timer.stop()
         self._effect_preset_retry_scheduled = False
         self._reset_connection_log_state()
 
     def _on_message(self, raw: str, socket=None):
-        if socket is not None and socket is not self._client:
+        if socket is not None and socket is not self._client and socket not in self._unauthenticated:
             return  # late frame from a superseded connection
         try:
             message = json.loads(raw)
         except (ValueError, TypeError):
+            if socket in self._unauthenticated:
+                self._unauthenticated.remove(socket)
+                socket.close()  # the first frame must be the hello
             return
         if not isinstance(message, dict):
+            if socket in self._unauthenticated:
+                self._unauthenticated.remove(socket)
+                socket.close()
             return
 
-        if not self._authenticated:
-            if message.get("type") == "hello" and message.get("token") == TRANSPORT_TOKEN:
-                self._authenticated = True
-                print("[UXP adapter] UXP plugin connected and authenticated over ws://localhost:"
-                      f"{self._port}", flush=True)
-                self._send({"type": "hello-ack", "ok": True})
-                self._request_catalogs()
-            elif self._client is not None:
-                self._client.close()
+        if socket in self._unauthenticated:
+            self._handle_hello(socket, message)
             return
 
         if message.get("type") == "diagnostic.log":
@@ -412,12 +515,49 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             "payload": {},
         })
         self._request_effect_preset_catalog()
+        self._last_live_refresh = time.monotonic()
         self._request_favorites_catalog()
         self._favorites_timer.start(FAVORITES_REFRESH_INTERVAL_MS)
         self._request_project_item_catalog()
         self._project_items_timer.start(PROJECT_ITEMS_REFRESH_INTERVAL_MS)
 
+    @staticmethod
+    def _scan_in_flight(sent_at) -> bool:
+        return sent_at is not None and (time.monotonic() - sent_at) < INFLIGHT_STUCK_SECONDS
+
+    @staticmethod
+    def _prfpset_stat(path: Path | None) -> tuple[Path, int, int] | None:
+        if path is None:
+            return None
+        try:
+            st = path.stat()
+            return (path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def refresh_live_catalogs(self) -> bool:
+        """Read the project's items and the favorites again now (the palette just opened).
+
+        Returns False when no authenticated plugin is connected. True otherwise, including when
+        the request was held back by the minimum gap or by a scan still running."""
+        if self._client is None or not self._authenticated:
+            return False
+        now = time.monotonic()
+        if (now - self._last_live_refresh) * 1000.0 < LIVE_REFRESH_MIN_GAP_MS:
+            return True
+        self._last_live_refresh = now
+        self._request_project_item_catalog()
+        self._request_favorites_catalog()
+        current_prfpset = find_prfpset_file(preferred_version=self._premiere_version)
+        current_stat = self._prfpset_stat(current_prfpset)
+        if self._last_prfpset_stat is not None and current_stat is not None and current_stat != self._last_prfpset_stat:
+            self._request_effect_preset_catalog()
+        return True
+
     def _request_project_item_catalog(self):
+        if self._scan_in_flight(self._project_items_sent_at):
+            return
+        self._project_items_sent_at = time.monotonic()
         self._send({
             "schemaVersion": 1,
             "type": "catalog.projectItems.read",
@@ -426,6 +566,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         })
 
     def _handle_project_item_catalog_response(self, message: dict):
+        self._project_items_sent_at = None
         if not message.get("ok"):
             return
         items = (message.get("data") or {}).get("items") or []
@@ -440,7 +581,8 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             print(f"[UXP adapter] could not write the project item catalog: {error}", flush=True)
 
     def _request_effect_preset_catalog(self):
-        prfpset_path = find_prfpset_file()
+        prfpset_path = find_prfpset_file(preferred_version=self._premiere_version)
+        self._last_prfpset_stat = self._prfpset_stat(prfpset_path)
         if prfpset_path is not None:
             # readFromPath's response is shaped identically to catalog.effectPresets.read's, so
             # the same requestId/handler below covers both without any extra routing.
@@ -506,6 +648,9 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             print(f"[UXP adapter] could not write the preset catalog: {error}", flush=True)
 
     def _request_favorites_catalog(self):
+        if self._scan_in_flight(self._favorites_sent_at):
+            return
+        self._favorites_sent_at = time.monotonic()
         self._send({
             "schemaVersion": 1,
             "type": "catalog.favorites.read",
@@ -518,6 +663,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         # the time (whenever the template project isn't the one currently open) - "applicable"
         # tells the difference between "not open right now" (keep whatever was last written) and
         # "open, but the favorites bin is empty" (write an empty list, matching what's really there).
+        self._favorites_sent_at = None
         if not message.get("ok"):
             error = message.get("error") or {}
             if error.get("code") != self._favorites_last_error_code:
@@ -526,6 +672,9 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             return
         self._favorites_last_error_code = None
         data = message.get("data") or {}
+        template_path = data.get("templatePath") or data.get("sourceProjectPath")
+        if template_path:
+            self._template_project_path = str(template_path).strip() or self._template_project_path
         applicable = bool(data.get("applicable"))
         if applicable != self._favorites_last_applicable:
             self._favorites_last_applicable = applicable
@@ -587,6 +736,9 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             QtCore.QTimer.singleShot(3000, self._request_catalogs_retry)
             return
         data = message.get("data") or {}
+        host_version = data.get("hostVersion")
+        if host_version:
+            self._premiere_version = str(host_version).strip() or None
         display_names = data.get("displayNames") or []
         match_names = data.get("matchNames") or []
         # Adobe does not document positional correspondence between these two arrays
@@ -662,7 +814,8 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                 return timestamp
             action_type = "timeline.applyVideoTransition"
             placement = str(effect.get("transitionPlacement", "auto")).upper()
-            payload = {"matchName": match_name, "position": "END" if placement == "END" else "START"}
+            position = placement if placement in {"START", "END", "BOTH"} else "START"
+            payload = {"matchName": match_name, "position": position}
             # VideoTransition exposes no readable identity, so there is nothing to verify against.
             requested_display_name = None
         elif effect_type == "timeline_action":
@@ -790,6 +943,9 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         if not message.get("ok"):
             error = message.get("error") or {}
             entry["status"] = _error_code_to_status(error.get("code"))
+            # The plugin wraps every thrown error as EXECUTION_FAILED, so the message is the only
+            # human-readable reason it gives ("Select at least one video clip in the Timeline.").
+            entry["error_message"] = str(error.get("message") or "")
             return
 
         data = message.get("data") or {}
@@ -852,6 +1008,13 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         entry = self._pending.get(f"{float(timestamp):.6f}")
         return entry.get("data") if entry else None
 
+    def last_error_message(self, timestamp) -> str | None:
+        """The plugin's own message for a failed request, for the status strip; None otherwise."""
+        if timestamp is None:
+            return None
+        entry = self._pending.get(f"{float(timestamp):.6f}")
+        return entry.get("error_message") if entry else None
+
     @staticmethod
     def is_terminal(status) -> bool:
         return status == "done" or bool(status and str(status).startswith("error"))
@@ -869,7 +1032,16 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             "authenticated": self._authenticated,
             "video_catalog_entries": len(self._video_match_names_by_display),
             "preset_catalog_available": self._preset_catalog_available,
+            "premiere_version": self._premiere_version,
+            "template_project_path": self._template_project_path,
         }
+
+    def refresh_effect_presets(self) -> bool:
+        """Ask the plugin to re-read the user's .prfpset catalog when Premiere is connected."""
+        if self._client is None or not self._authenticated:
+            return False
+        self._request_effect_preset_catalog()
+        return True
 
     def import_prfpset_catalog(self, timeout_ms: int = 120000) -> dict | None:
         """Open the plugin's native file picker for a .prfpset file and grant it persistent access
@@ -898,6 +1070,8 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         if self._client is None or not self._authenticated:
             return None
 
+        self._blocking_seq += 1
+        effective_request_id = f"{request_id}-{self._blocking_seq}"
         outcome: dict = {}
         loop = QtCore.QEventLoop()
 
@@ -906,7 +1080,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                 message = json.loads(raw)
             except (ValueError, TypeError):
                 return
-            if isinstance(message, dict) and message.get("requestId") == request_id:
+            if isinstance(message, dict) and message.get("requestId") == effective_request_id:
                 outcome["message"] = message
                 loop.quit()
 
@@ -917,7 +1091,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
         timer.start(timeout_ms)
-        self._send({"schemaVersion": 1, "type": action_type, "requestId": request_id, "payload": payload or {}})
+        self._send({"schemaVersion": 1, "type": action_type, "requestId": effective_request_id, "payload": payload or {}})
         loop.exec()
         timer.stop()
         for signal, slot in ((client.textMessageReceived, on_message), (client.disconnected, loop.quit)):
@@ -943,17 +1117,36 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         Returns None (not True/False) on any failure so the caller can fall back to its own
         default instead of silently picking a mode.
         """
-        data = self._blocking_request("diagnostics.read", "adapter-selection-audio-check", timeout_ms)
+        data = self._blocking_request("diagnostics.read", "adapter-selection-audio-check", timeout_ms, payload={"include": ["selection"]})
         if data is None:
             return None
         items = (data.get("timelineSelection") or {}).get("items") or []
         audio_tracks = {item.get("trackIndex") for item in items if item.get("isAudio")}
         return len(audio_tracks) > 1
 
+    def selected_clip_count(self, timeout_ms: int = 800) -> int | None:
+        """How many clips are currently selected in the active Timeline, or None on failure."""
+        data = self._blocking_request(
+            "diagnostics.read",
+            "adapter-selection-count-check",
+            timeout_ms,
+            payload={"include": ["selection"]},
+        )
+        if data is None:
+            return None
+        selection = data.get("timelineSelection") or {}
+        if "count" in selection and selection["count"] is not None:
+            try:
+                return int(selection["count"])
+            except (TypeError, ValueError):
+                pass
+        items = selection.get("items") or []
+        return len(items)
+
     def snapshot_sequence_guids(self, timeout_ms: int = 1500) -> list[str] | None:
         """GUIDs of every sequence in the project right now - taken before a native (keystroke)
         Nest so organize_native_nest can tell which sequence Premiere created. None on failure."""
-        data = self._blocking_request("diagnostics.read", "adapter-sequence-snapshot", timeout_ms)
+        data = self._blocking_request("diagnostics.read", "adapter-sequence-snapshot", timeout_ms, payload={"include": ["project"]})
         if data is None:
             return None
         sequences = (data.get("project") or {}).get("sequences") or []
@@ -978,7 +1171,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
 
         Returns None on failure (not connected, timeout) so the caller can fall back further.
         """
-        data = self._blocking_request("diagnostics.read", "adapter-nest-codename", timeout_ms)
+        data = self._blocking_request("diagnostics.read", "adapter-nest-codename", timeout_ms, payload={"include": ["project"]})
         if data is None:
             return None
         sequence_names = (data.get("project") or {}).get("sequenceNames") or []

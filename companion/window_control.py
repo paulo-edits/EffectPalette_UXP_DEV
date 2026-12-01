@@ -4,7 +4,7 @@ Premiere does not hand focus over politely: opening the palette needs a show/rai
 plus a Win32 activation, retried a couple of times before the input field actually has the
 caret. That retry logic is the single most fragile thing in the UI, so it lives here, gets
 unit-tested against a fake, and talks to the window only through WindowAdapter -- which is
-what lets a QQuickWindow replace a QWidget later without touching any of this.
+what let the QQuickWindow replace the QWidget palette without touching any of this.
 """
 
 from __future__ import annotations
@@ -25,50 +25,6 @@ class WindowAdapter(Protocol):
     def height_hint(self) -> int: ...
     def focus_input(self) -> None: ...
     def has_input_focus(self) -> bool: ...
-
-
-class WidgetWindowAdapter:
-    """WindowAdapter over the current QtWidgets palette."""
-
-    def __init__(self, window, focus_widget):
-        self._window = window
-        self._focus_widget = focus_widget
-        self._handle: int | None = None
-
-    def show(self):
-        self._window.show()
-
-    def raise_window(self):
-        self._window.raise_()
-
-    def activate(self):
-        self._window.activateWindow()
-
-    def handle(self):
-        if self._handle:
-            return self._handle
-        try:
-            self._handle = int(self._window.winId())
-        except Exception:
-            return None
-        return self._handle
-
-    def move(self, x, y):
-        self._window.move(x, y)
-
-    def width(self):
-        return self._window.width()
-
-    def height_hint(self):
-        return self._window.sizeHint().height()
-
-    def focus_input(self):
-        from PySide6 import QtCore
-
-        self._focus_widget.setFocus(QtCore.Qt.FocusReason.ActiveWindowFocusReason)
-
-    def has_input_focus(self):
-        return self._focus_widget.hasFocus()
 
 
 class PaletteWindowController:
@@ -161,12 +117,13 @@ class PaletteWindowController:
         pointer_x, pointer_y = pointer
         available_x, available_y, available_w, available_h = available
         x, y = position_chooser(
-            pointer_x=pointer_x,
-            pointer_y=pointer_y,
+            pointer_x=pointer_x - available_x,
+            pointer_y=pointer_y - available_y,
             window_width=self._adapter.width(),
             window_height=self._adapter.height_hint(),
             screen_width=available_w,
             screen_height=available_h,
+            reserve_height=getattr(self._adapter, "expanded_height_hint", lambda: 0)(),
         )
         self._adapter.move(available_x + x, available_y + y)
 
@@ -219,6 +176,11 @@ class QuickWindowAdapter:
     def height_hint(self):
         # QML sizes itself from its content, so the current height is the hint.
         return self._window.height() - 2 * self._margin()
+
+    def expanded_height_hint(self):
+        # The height the palette reaches once its result list is showing; the window opens
+        # compact and grows downward, so placement must leave room for this much.
+        return int(self._window.property("shellExpandedHeight") or self.height_hint())
 
     def focus_input(self):
         self._window.focusSearch()

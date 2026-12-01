@@ -19,7 +19,13 @@ const TRANSPORT_PORT = 58756;
 const TRANSPORT_TOKEN = "fxpalette-uxp-transport-v1-2eaf1cf6a94b4a5b8f0e3b7c9a5d6e21";
 const TRANSPORT_URL = `ws://localhost:${TRANSPORT_PORT}`;
 
-const RECONNECT_DELAYS_MS = [500, 1000, 2000, 5000, 10000, 20000, 30000];
+const RECONNECT_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
+// The companion talks to one plugin at a time. When another instance takes its connection it says
+// so ({ type: "superseded" }) before closing this one, and this one then waits this long before
+// trying again, so two live plugins do not knock each other off every half second.
+// Long enough that two live plugins swap rarely; short enough that the other one is back soon after
+// a plugin loaded from the Developer Tool is unloaded.
+const SUPERSEDED_RECONNECT_DELAY_MS = 30000;
 const WEBSOCKET_OPEN = 1;
 
 let socket = null;
@@ -27,6 +33,7 @@ let stopped = true;
 let reconnectAttempt = 0;
 let reconnectTimer = null;
 let handshakeAcknowledged = false;
+let supersededByAnother = false;
 let handlersRef = null;
 let executionAdapterRef = null;
 
@@ -52,8 +59,14 @@ function scheduleReconnect() {
   // stop() must be final: the close event of the socket it just closed still fires afterwards,
   // and without this guard that event would schedule a fresh connection from a destroyed plugin.
   if (stopped || reconnectTimer) return;
-  const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
-  reconnectAttempt += 1;
+  let delay;
+  if (supersededByAnother) {
+    delay = SUPERSEDED_RECONNECT_DELAY_MS;
+    supersededByAnother = false;
+  } else {
+    delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+    reconnectAttempt += 1;
+  }
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     openSocket();
@@ -92,6 +105,11 @@ async function handleIncoming(ws, raw) {
       // The server did not accept our token; do not treat any further traffic as trusted.
       try { ws.close(); } catch (error) { /* already closing */ }
     }
+    return;
+  }
+
+  if (message && message.type === "superseded") {
+    supersededByAnother = true;   // a notice, not an action: nothing to run and nothing to answer
     return;
   }
 
@@ -161,6 +179,7 @@ function start(handlers, executionAdapter) {
   executionAdapterRef = executionAdapter;
   stopped = false;
   reconnectAttempt = 0;
+  supersededByAnother = false;
   openSocket();
 }
 
@@ -189,4 +208,6 @@ function sendDiagnosticLog(message) {
   sendOn(socket, { type: "diagnostic.log", message: String(message) });
 }
 
-module.exports = { start, stop, getStatus, sendDiagnosticLog, TRANSPORT_PORT, TRANSPORT_URL };
+module.exports = {
+  start, stop, getStatus, sendDiagnosticLog, TRANSPORT_PORT, TRANSPORT_URL, SUPERSEDED_RECONNECT_DELAY_MS
+};

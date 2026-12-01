@@ -229,6 +229,37 @@ class AnchorTests(unittest.TestCase):
         self.assertEqual(seen["screen_width"], 1920)
         self.assertEqual(seen["screen_height"], 1080)
 
+    def test_anchor_converts_global_pointer_to_secondary_monitor_coordinates(self):
+        import app
+        adapter = FakeWindowAdapter()
+        controller = PaletteWindowController(adapter, FakeScheduler(), FakeNative())
+        seen = {}
+
+        def spy_chooser(**kwargs):
+            seen.update(kwargs)
+            return app.choose_window_position_near_pointer(**kwargs)
+
+        # Secondary monitor to the right (x=1920..3840) and pointer on it at x=2800, y=540.
+        controller.anchor_to_pointer(
+            pointer=(2800, 540),
+            available=(1920, 0, 1920, 1080),
+            position_chooser=spy_chooser,
+        )
+        self.assertEqual(seen["pointer_x"], 880)
+        self.assertEqual(seen["pointer_y"], 540)
+        self.assertGreaterEqual(adapter.moved_to[0], 1920)
+        self.assertLessEqual(adapter.moved_to[0] + 700, 3840)
+
+        # Secondary monitor to the left (negative origin x=-1920..0).
+        controller.anchor_to_pointer(
+            pointer=(-960, 540),
+            available=(-1920, 0, 1920, 1080),
+            position_chooser=spy_chooser,
+        )
+        self.assertEqual(seen["pointer_x"], 960)
+        self.assertLess(adapter.moved_to[0], 0)
+        self.assertGreaterEqual(adapter.moved_to[0], -1920)
+
 
 if __name__ == "__main__":
     unittest.main()

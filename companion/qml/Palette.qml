@@ -22,9 +22,15 @@ Window {
 
     property alias searchText: searchField.text
 
+    // Height of the shell with the result list fully open, whatever it shows right now.
+    // Python reserves this much room below the search field when it places the window.
+    readonly property int shellExpandedHeight: content.implicitHeight - resultList.height
+                                               - emptyState.height + metrics.resultsHeight
+
     signal dismissed()
     signal refreshRequested()
     signal applyRequested()
+    signal applyWithPlacementRequested(string placement)
     signal nestConfirmed(string name)
     signal nestCancelled()
 
@@ -130,6 +136,9 @@ Window {
                     objectName: "searchField"
                     width: parent.width
                     onAccepted: root.applyRequested()
+                    onAcceptedWithModifiers: (mods) => root.applyWithPlacementRequested(
+                        (mods & Qt.ControlModifier) ? "BOTH" : "END"
+                    )
                     onMoveSelection: (delta) => vm.move_selection(delta)
                     onDismissed: root.dismissed()
                     onRefreshRequested: root.refreshRequested()

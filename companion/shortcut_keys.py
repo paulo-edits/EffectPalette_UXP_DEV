@@ -86,20 +86,23 @@ def vk_from_qt_key(key: int, *, keypad: bool = False) -> int | None:
 
 
 class ShortcutKeyFilter(QtCore.QObject):
-    """While a row is capturing, every key press on the window goes to the view-model --
+    """While any bound view-model is capturing, every key press on the window goes to it --
     Tab and Shift+Tab included, so capturing never moves focus."""
 
     def __init__(self, view_model, parent=None):
         super().__init__(parent)
-        self._view_model = view_model
+        self._view_models = tuple(view_model) if isinstance(view_model, (list, tuple)) else (view_model,)
 
     def eventFilter(self, watched, event) -> bool:
-        if event.type() != QtCore.QEvent.Type.KeyPress or not self._view_model.capturing:
+        if event.type() != QtCore.QEvent.Type.KeyPress:
+            return False
+        target = next((vm for vm in self._view_models if getattr(vm, "capturing", False)), None)
+        if target is None:
             return False
         modifiers = event.modifiers()
         Mod = QtCore.Qt.KeyboardModifier
         vk = int(event.nativeVirtualKey()) or vk_from_qt_key(event.key(), keypad=bool(modifiers & Mod.KeypadModifier))
-        self._view_model.handle_key(
+        target.handle_key(
             vk or 0,
             ctrl=bool(modifiers & Mod.ControlModifier),
             alt=bool(modifiers & Mod.AltModifier),
@@ -109,8 +112,9 @@ class ShortcutKeyFilter(QtCore.QObject):
         return True
 
 
-def install_shortcut_capture(window, view_model) -> ShortcutKeyFilter:
-    """Route the window's key presses to `view_model` whenever it is capturing."""
-    key_filter = ShortcutKeyFilter(view_model, window)
+def install_shortcut_capture(window, *view_models) -> ShortcutKeyFilter:
+    """Route the window's key presses to whichever view-model is currently capturing."""
+    targets = view_models[0] if len(view_models) == 1 else view_models
+    key_filter = ShortcutKeyFilter(targets, window)
     window.installEventFilter(key_filter)
     return key_filter

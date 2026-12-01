@@ -7,11 +7,99 @@ Nothing here imports QtWidgets, so all of it is unit-testable without a display.
 
 from __future__ import annotations
 
+import dataclasses
+import unicodedata
 from typing import Protocol
 
 from PySide6 import QtCore
 
 from models import MatchInfo, ResultRowModel, SearchResultSet
+
+
+def _normalize_with_index_map(text: str) -> tuple[str, list[int]]:
+    """Lowercase, accent-strip and collapse whitespace, mapping each kept char to its original index."""
+    chars: list[str] = []
+    index_map: list[int] = []
+    prev_space = True
+    for idx, ch in enumerate(str(text or "")):
+        decomposed = unicodedata.normalize("NFKD", ch)
+        base = "".join(c for c in decomposed if unicodedata.category(c) != "Mn").lower()
+        for bch in base:
+            if bch.isspace():
+                if not prev_space and chars:
+                    chars.append(" ")
+                    index_map.append(idx)
+                    prev_space = True
+            else:
+                chars.append(bch)
+                index_map.append(idx)
+                prev_space = False
+    if chars and chars[-1] == " ":
+        chars.pop()
+        index_map.pop()
+    return "".join(chars), index_map
+
+
+def _merge_ranges(ranges: list[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+    if not ranges:
+        return ()
+    ordered = sorted((s, e) for s, e in ranges if 0 <= s < e)
+    if not ordered:
+        return ()
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def map_match_ranges_to_title(
+    title: str,
+    query: str,
+    raw_ranges: tuple[tuple[int, int], ...] = (),
+) -> tuple[tuple[int, int], ...]:
+    """Map search match ranges onto exact slice indices of `title`."""
+    if not title or not str(query or "").strip():
+        return ()
+    norm_title, index_map = _normalize_with_index_map(title)
+    norm_query, _ = _normalize_with_index_map(query)
+    if not norm_title or not norm_query:
+        return ()
+
+    tokens = [tok for tok in norm_query.split(" ") if tok]
+
+    def _to_title_ranges(norm_spans: list[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+        out: list[tuple[int, int]] = []
+        for s, e in norm_spans:
+            if 0 <= s < e <= len(index_map):
+                orig_start = index_map[s]
+                orig_end = (index_map[e - 1] + 1)
+                # Expand end past any trailing combining mark on the last matched character.
+                while orig_end < len(title) and unicodedata.category(title[orig_end]) == "Mn":
+                    orig_end += 1
+                out.append((orig_start, min(len(title), orig_end)))
+        return _merge_ranges(out)
+
+    if raw_ranges and all(0 <= s < e <= len(norm_title) for s, e in raw_ranges):
+        if any(norm_title[s:e] in norm_query or any(tok in norm_title[s:e] or norm_title[s:e] in tok for tok in tokens)
+               for s, e in raw_ranges):
+            mapped = _to_title_ranges(list(raw_ranges))
+            if mapped:
+                return mapped
+
+    spans: list[tuple[int, int]] = []
+    pos = norm_title.find(norm_query)
+    if pos >= 0:
+        spans.append((pos, pos + len(norm_query)))
+    else:
+        for token in tokens:
+            hit = norm_title.find(token)
+            if hit >= 0:
+                spans.append((hit, hit + len(token)))
+    return _to_title_ranges(spans)
 
 
 class ResultsModel(QtCore.QAbstractListModel):
@@ -25,6 +113,7 @@ class ResultsModel(QtCore.QAbstractListModel):
     AccentKindRole = QtCore.Qt.ItemDataRole.UserRole + 6
     AccentColorRole = QtCore.Qt.ItemDataRole.UserRole + 7
     PayloadRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    MatchRangesRole = QtCore.Qt.ItemDataRole.UserRole + 9
 
     _ROLE_ATTRIBUTES = {
         TitleRole: "title",
@@ -35,6 +124,7 @@ class ResultsModel(QtCore.QAbstractListModel):
         AccentKindRole: "accent_kind",
         AccentColorRole: "accent_color",
         PayloadRole: "payload",
+        MatchRangesRole: "match_ranges",
     }
 
     _ROLE_QML_NAMES = {
@@ -46,6 +136,7 @@ class ResultsModel(QtCore.QAbstractListModel):
         AccentKindRole: b"accentKind",
         AccentColorRole: b"accentColor",
         PayloadRole: b"payload",
+        MatchRangesRole: b"matchRanges",
     }
 
     def __init__(self, parent=None):
@@ -61,6 +152,8 @@ class ResultsModel(QtCore.QAbstractListModel):
         row = self.row_at(index.row()) if index.isValid() else None
         if row is None:
             return None
+        if role == self.MatchRangesRole:
+            return [[start, end] for start, end in row.match_ranges]
         attribute = self._ROLE_ATTRIBUTES.get(role)
         if attribute is None:
             return None
@@ -170,10 +263,6 @@ class PaletteViewModel(QtCore.QObject):
     def connectionState(self) -> str:
         return self._connection_state
 
-    @property
-    def resultSet(self) -> SearchResultSet:
-        return self._result_set
-
     # --- commands -------------------------------------------------------------------
 
     @QtCore.Slot(str)
@@ -250,7 +339,16 @@ class PaletteViewModel(QtCore.QObject):
                 self._result_set = _unscored(())
 
         self._set_query(query)
-        rows = [self._services.build_row_model(item) for item in self._result_set.items]
+        rows: list[ResultRowModel] = []
+        match_infos = self._result_set.match_infos
+        for idx, item in enumerate(self._result_set.items):
+            row = self._services.build_row_model(item)
+            if query:
+                raw_ranges = match_infos[idx].ranges if idx < len(match_infos) else ()
+                mapped = map_match_ranges_to_title(row.title, query, raw_ranges)
+                if mapped:
+                    row = dataclasses.replace(row, match_ranges=mapped)
+            rows.append(row)
         self._results.set_rows(rows)
 
         if rows:

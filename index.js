@@ -5,7 +5,6 @@ const premiere = require("premierepro");
 const executionAdapter = require("./execution-adapter.js");
 const transport = require("./transport.js");
 let importedEffectPresetCatalog = null;
-let importedEffectPresetXml = null;
 // A persistent token (require("uxp").storage) survives plugin reloads, so the user picks the
 // .prfpset file once instead of every session - the zero-configuration bar the transport is held to.
 const PRESET_CATALOG_TOKEN_KEY = "fxpalette.importedPresetCatalog.persistentToken";
@@ -89,6 +88,7 @@ async function readVideoEffectCatalog() {
   // way video's same-index-candidate guess needs the matchNames array for.
   const audioDisplayNames = await premiere.AudioFilterFactory.getDisplayNames();
   return {
+    hostVersion: host && host.version ? String(host.version) : null,
     matchNameCount: matchNames.length,
     displayNameCount: displayNames.length,
     matchNames,
@@ -99,41 +99,29 @@ async function readVideoEffectCatalog() {
   };
 }
 
-async function setSelectedProjectItemLabel(action) {
-  const allowedLabels = {
-    VIOLET: premiere.Constants.ProjectItemColorLabel.VIOLET
-  };
-  const labelName = action.payload.labelName;
-  const labelIndex = allowedLabels[labelName];
-  if (typeof labelIndex !== "number") {
-    throw new Error("Requested color label is not allowlisted.");
+// The effects every clip has and Premiere keeps first in its chain. (Time Remapping is listed too
+// in case a host reports it there; on the host this was probed on, the chain of a clean clip was
+// Opacity, Motion.)
+// "AE.ADBE Graphic Group" is the Vector Motion of a text/shape clip: its content (Text, Shape) comes after
+// it, and an effect has to sit between the two (probed on the host: Opacity, Motion, Graphic Group,
+// <effect>, Text). Before the group, or after the content, the effect is not applied to the graphic.
+const FIXED_VIDEO_COMPONENT_MATCH_NAMES = new Set([
+  "AE.ADBE Opacity", "AE.ADBE Motion", "AE.ADBE Time Remapping", "AE.ADBE Graphic Group",
+]);
+
+// Where Premiere itself puts a video effect applied by hand: the first slot after the fixed ones.
+// Its Effect Controls shows a clip's standard effects in the reverse of chain order, so that slot is
+// the bottom of the list, below the effects already there. Appending at the end of the chain, as this
+// used to, put every new effect above the ones applied before it.
+async function firstEffectIndex(chain) {
+  const count = await chain.getComponentCount();
+  let index = 0;
+  while (index < count) {
+    const component = await chain.getComponentAtIndex(index);
+    if (!FIXED_VIDEO_COMPONENT_MATCH_NAMES.has(await component.getMatchName())) break;
+    index += 1;
   }
-
-  const project = await premiere.Project.getActiveProject();
-  if (!project) throw new Error("Open a project before setting a color label.");
-
-  const selection = await premiere.ProjectUtils.getSelection(project);
-  const selectedItems = selection ? await selection.getItems() : [];
-  if (!Array.isArray(selectedItems) || selectedItems.length === 0) {
-    throw new Error("Select at least one item in the Project panel.");
-  }
-
-  let transactionSucceeded = false;
-  project.lockedAccess(() => {
-    const actions = selectedItems.map((item) => item.createSetColorLabelAction(labelIndex));
-    transactionSucceeded = project.executeTransaction((compoundAction) => {
-      actions.forEach((itemAction) => compoundAction.addAction(itemAction));
-    }, "FX.palette: Set project item label to Violet");
-  });
-
-  if (!transactionSucceeded) throw new Error("Premiere rejected the color-label transaction.");
-  return {
-    affectedItemCount: selectedItems.length,
-    labelConstant: labelName,
-    labelIndex,
-    displayColorDependsOnUserPalette: true,
-    undoable: true
-  };
+  return index;
 }
 
 async function applyVideoEffectToSelection(action) {
@@ -178,6 +166,7 @@ async function applyVideoEffectToSelection(action) {
   const componentCountsBefore = await Promise.all(
     componentChains.map((chain) => chain.getComponentCount())
   );
+  const insertionIndexes = await Promise.all(componentChains.map((chain) => firstEffectIndex(chain)));
   const components = await Promise.all(
     selectedVideoClips.map(() => premiere.VideoFilterFactory.createComponent(matchName))
   );
@@ -185,7 +174,7 @@ async function applyVideoEffectToSelection(action) {
   let transactionSucceeded = false;
   project.lockedAccess(() => {
     const actions = componentChains.map((chain, index) =>
-      chain.createAppendComponentAction(components[index])
+      chain.createInsertComponentAction(components[index], insertionIndexes[index])
     );
     transactionSucceeded = project.executeTransaction((compoundAction) => {
       actions.forEach((itemAction) => compoundAction.addAction(itemAction));
@@ -196,7 +185,7 @@ async function applyVideoEffectToSelection(action) {
   const verification = await Promise.all(componentChains.map(async (chain, index) => {
     try {
       const componentCountAfter = await chain.getComponentCount();
-      const expectedComponentIndex = componentCountsBefore[index];
+      const expectedComponentIndex = insertionIndexes[index];
       const insertedComponent = componentCountAfter > expectedComponentIndex
         ? await chain.getComponentAtIndex(expectedComponentIndex)
         : null;
@@ -489,11 +478,12 @@ function parsePrfpsetCatalog(xml) {
             arbitrary: isArbitrary
           });
         });
-        // FilterPreset's own AnchorInPoint is the shared origin every filter in the preset was
-        // captured against. Different parameters/filters can start their animation at different
-        // offsets from it, so it - not a parameter's own first key - is the correct zero point for
-        // reconstructing relative timing across more than one animated parameter.
+        // FilterPreset's own Type (0 = Scale, 1 = Anchor to In Point, 2 = Anchor to Out Point),
+        // AnchorInPoint and AnchorOutPoint define how keyframes map onto target clips of any length.
+        const rawPresetType = xmlText(xmlChild(filterElement, "Type"));
+        const presetType = rawPresetType !== "" && Number.isFinite(Number(rawPresetType)) ? Number(rawPresetType) : 1;
         const anchorInPointTicks = Number(xmlText(xmlChild(filterElement, "AnchorInPoint"))) || 0;
+        const anchorOutPointTicks = Number(xmlText(xmlChild(filterElement, "AnchorOutPoint"))) || 0;
         // Premiere serializes one AudioFilterComponent per channel configuration an audio effect
         // instance could run under (mono/stereo/5.1/...), not one per logical application; this is
         // parsed only for diagnostic visibility, since reconstruction collapses these back to one
@@ -515,7 +505,9 @@ function parsePrfpsetCatalog(xml) {
           // The matchName captured above is a Premiere-internal identifier, not a usable lookup key.
           isAudio,
           audioChannelCount,
+          presetType,
           anchorInPointTicks,
+          anchorOutPointTicks,
           // Premiere marks fixed effects that exist on every clip (Motion, Opacity, Time
           // Remapping) with this flag; such a component must be targeted in place rather than
           // created and appended, since it cannot be duplicated and VideoFilterFactory does not
@@ -539,7 +531,6 @@ function parsePrfpsetCatalog(xml) {
 
 function loadPrfpsetFileIntoCatalog(file, xml) {
   const presets = parsePrfpsetCatalog(xml);
-  importedEffectPresetXml = xml;
   importedEffectPresetCatalog = { schemaVersion: 1, fileName: file.name, presets };
   const transformPresets = presets.filter((preset) => preset.filters.some((filter) => filter.matchName === "AE.ADBE Geometry2"));
   return {
@@ -973,6 +964,44 @@ async function applyAudioEffectToSelection(action) {
   });
 
   if (!transactionSucceeded) throw new Error("Premiere rejected the audio-effect transaction.");
+
+  // An effect created through AudioFilterFactory arrives with every parameter keyframe-enabled (46 of 46
+  // on the Parametric Equalizer), where applying the same effect from the Effects panel leaves none.
+  // With the stopwatches on, scrubbing while adjusting it keeps creating keyframes by accident, so they
+  // are switched off. The created component cannot be asked for its parameters until it is in the
+  // chain (getParamCount is not there yet), so this reads the inserted one back and is a second step.
+  // A failure here leaves the effect applied: it is reported, not thrown.
+  const keyframedParams = [];
+  try {
+    for (let index = 0; index < componentChains.length; index += 1) {
+      const inserted = await componentChains[index].getComponentAtIndex(componentCountsBefore[index]);
+      const paramCount = await inserted.getParamCount();
+      for (let paramIndex = 0; paramIndex < paramCount; paramIndex += 1) {
+        const param = await inserted.getParam(paramIndex);
+        if (typeof param.isTimeVarying === "function" && await param.isTimeVarying()) keyframedParams.push(param);
+      }
+    }
+  } catch (error) {
+    keyframedParams.length = 0;
+  }
+  let keyframingTurnedOff = 0;
+  if (keyframedParams.length > 0) {
+    let keyframingSucceeded = false;
+    project.lockedAccess(() => {
+      keyframingSucceeded = project.executeTransaction((compoundAction) => {
+        keyframedParams.forEach((param) => compoundAction.addAction(param.createSetTimeVaryingAction(false)));
+      }, `FX.palette: Turn off keyframing on ${displayName}`);
+    });
+    if (keyframingSucceeded) {
+      // Read them back: a few parameters stay on whatever is asked (9 of the Parametric Equalizer's 46
+      // on the host this was probed on). Those are not in the Effect Controls list at all (they are
+      // hidden parameters, the high/low-pass controls among them), so nothing can be keyframed on them
+      // by scrubbing; writing their value back with keyframing off was tried and changes nothing.
+      for (const param of keyframedParams) {
+        if (!(await param.isTimeVarying())) keyframingTurnedOff += 1;
+      }
+    }
+  }
   const verification = await Promise.all(componentChains.map(async (chain, index) => {
     try {
       const componentCountAfter = await chain.getComponentCount();
@@ -1014,6 +1043,8 @@ async function applyAudioEffectToSelection(action) {
     displayName,
     verificationSucceeded: verification.every((item) => item.appended === true && item.identityMatchesRequest === true),
     verification,
+    keyframingTurnedOff,
+    keyframingLeftOn: keyframedParams.length - keyframingTurnedOff,
     undoable: true
   };
 }
@@ -1033,7 +1064,11 @@ async function applyVideoTransitionToSelection(action) {
   const requestedMatchName = typeof action.payload.matchName === "string"
     ? action.payload.matchName.trim()
     : "";
-  const position = action.payload.position === "END" ? "END" : "START";
+  const rawPosition = typeof action.payload.position === "string"
+    ? action.payload.position.trim().toUpperCase()
+    : "START";
+  const position = rawPosition === "END" || rawPosition === "BOTH" ? rawPosition : "START";
+  const edges = position === "BOTH" ? [true, false] : [position === "START"];
   if (!requestedMatchName) throw new Error("A video-transition match name is required.");
 
   const availableMatchNames = await premiere.TransitionFactory.getVideoTransitionMatchNames();
@@ -1065,18 +1100,24 @@ async function applyVideoTransitionToSelection(action) {
   if (selectedVideoClips.length === 0) throw new Error("Select at least one video clip in the Timeline.");
 
   const transitionCountBefore = await countVideoTransitions(sequence);
+  const operations = [];
+  for (const clip of selectedVideoClips) {
+    for (const applyToStart of edges) {
+      operations.push({ clip, applyToStart });
+    }
+  }
   const transitions = await Promise.all(
-    selectedVideoClips.map(() => premiere.TransitionFactory.createVideoTransition(matchName))
+    operations.map(() => premiere.TransitionFactory.createVideoTransition(matchName))
   );
-  const options = selectedVideoClips.map(() => {
+  const options = operations.map(({ applyToStart }) => {
     const transitionOptions = premiere.AddTransitionOptions();
-    transitionOptions.setApplyToStart(position === "START");
+    transitionOptions.setApplyToStart(applyToStart);
     return transitionOptions;
   });
 
   let transactionSucceeded = false;
   project.lockedAccess(() => {
-    const actions = selectedVideoClips.map((clip, index) =>
+    const actions = operations.map(({ clip }, index) =>
       clip.createAddVideoTransitionAction(transitions[index], options[index])
     );
     transactionSucceeded = project.executeTransaction((compoundAction) => {
@@ -1090,6 +1131,7 @@ async function applyVideoTransitionToSelection(action) {
     affectedItemCount: selectedVideoClips.length,
     matchName,
     position,
+    appliedEdgeCount: edges.length,
     transitionCountBefore,
     transitionCountAfter,
     transitionCountDelta: transitionCountAfter - transitionCountBefore,
@@ -1160,6 +1202,24 @@ async function ensureBinAndMoveProjectItem(project, projectItem, binName) {
   return { binName, binCreated, moveTransactionSucceeded };
 }
 
+// The clips on the active sequence's tracks that are instances of one project item (a Nest as it sits
+// on the timeline). The audio and the video of a nest are separate clips.
+async function findInstancesOfProjectItem(sequence, projectItemId) {
+  const found = [];
+  const scan = async (track) => {
+    const items = await track.getTrackItems(premiere.Constants.TrackItemType.CLIP, false);
+    for (const item of Array.isArray(items) ? items : []) {
+      const linked = await item.getProjectItem();
+      if (linked && await linked.getId() === projectItemId) found.push(item);
+    }
+  };
+  const videoTrackCount = await sequence.getVideoTrackCount();
+  for (let index = 0; index < videoTrackCount; index += 1) await scan(await sequence.getVideoTrack(index));
+  const audioTrackCount = await sequence.getAudioTrackCount();
+  for (let index = 0; index < audioTrackCount; index += 1) await scan(await sequence.getAudioTrack(index));
+  return found;
+}
+
 // Native Nest is Premiere's own Nest command, driven by the companion as a keystroke plus typing the
 // name into Premiere's dialog. Premiere then leaves the new sequence wherever it likes. The companion
 // snapshots project.sequences (diagnostics.read) before sending the keystroke and calls this
@@ -1185,18 +1245,39 @@ async function organizeNativeNest(action) {
   const projectItem = await sequence.getProjectItem();
   if (!projectItem) throw new Error("Premiere did not return the Nest project item.");
   const nameBefore = sequence.name || projectItem.name || "";
+  // The clips of the nest on the timeline take their name when they are created, so renaming the
+  // sequence leaves them with what Premiere's dialog got: its default, or whatever was typed (with Caps
+  // Lock on, that came out case-inverted). They are renamed together with the sequence, in the one
+  // transaction so it stays one Undo step, with any characters.
+  let staleInstances = [];
+  if (requestedName) {
+    try {
+      const activeSequence = await project.getActiveSequence();
+      const instances = activeSequence ? await findInstancesOfProjectItem(activeSequence, await projectItem.getId()) : [];
+      for (const instance of instances) {
+        if (await instance.getName() !== requestedName) staleInstances.push(instance);
+      }
+    } catch (error) {
+      staleInstances = [];   // the nest exists and gets its name; its clips keep the one they were created with
+    }
+  }
   let renameTransactionSucceeded = null;
-  if (requestedName && requestedName !== nameBefore) {
+  const sequenceNeedsName = requestedName && requestedName !== nameBefore;
+  if (sequenceNeedsName || staleInstances.length > 0) {
     project.lockedAccess(() => {
-      const renameAction = projectItem.createSetNameAction(requestedName);
+      const actions = [];
+      if (sequenceNeedsName) actions.push(projectItem.createSetNameAction(requestedName));
+      staleInstances.forEach((instance) => actions.push(instance.createSetNameAction(requestedName)));
       renameTransactionSucceeded = project.executeTransaction((compoundAction) => {
-        compoundAction.addAction(renameAction);
+        actions.forEach((action) => compoundAction.addAction(action));
       }, `FX.palette: Rename Nest to ${requestedName}`);
     });
   }
+  const instancesRenamed = renameTransactionSucceeded ? staleInstances.length : 0;
   const binPlacement = await ensureBinAndMoveProjectItem(project, projectItem, binName);
   return {
     found: true,
+    instancesRenamed,
     candidateCount: created.length,
     sequence: {
       guid: guidToString(sequence.guid),
@@ -1573,21 +1654,21 @@ async function collectFavoriteItems(folderItem, categoryPath, treeSegments, out)
 
 // Registered as the catalog.favorites.read handler.
 async function readFavoritesCatalog() {
-  const project = await premiere.Project.getActiveProject();
-  if (!project) return { applicable: false, items: [], activeProjectPath: null, templatePath: null };
-
   const templatePath = await getBundledTemplateProjectPath();
+  const project = await premiere.Project.getActiveProject();
+  if (!project) return { applicable: false, items: [], activeProjectPath: null, templatePath };
+
   if (normalizePath(project.path) !== normalizePath(templatePath)) {
     return { applicable: false, items: [], activeProjectPath: project.path, templatePath };
   }
 
   const rootItem = await project.getRootItem();
   const favoritesBin = await findFavoritesBin(rootItem);
-  if (!favoritesBin) return { applicable: true, items: [], sourceProjectPath: project.path };
+  if (!favoritesBin) return { applicable: true, items: [], sourceProjectPath: project.path, templatePath };
 
   const items = [];
   await collectFavoriteItems(favoritesBin, "", [], items);
-  return { applicable: true, items, sourceProjectPath: project.path };
+  return { applicable: true, items, sourceProjectPath: project.path, templatePath };
 }
 
 // --- Project items catalog (host.jsx's getProjectItemsListSafe/_collectProjectItemsRecursive,
@@ -1782,6 +1863,8 @@ function expectedGenericItemName(displayLabel, width, height) {
 // by its expected name, then delete the now-empty imported wrapper sequence(s) - same order host.jsx
 // itself uses, including its quirk of stopping at the first candidate that contains a match rather
 // than moving every newly-added root item unconditionally.
+let cachedGenericItemTemplatesJson = null;
+
 async function ensureGenericProjectItem(project, genericKey, targetWidth, targetHeight) {
   // Fire-and-forget progress lines to the companion's own console (transport.js's sendDiagnosticLog)
   // - added to pin down exactly which step a hang was in for black_video/transparent_video (the
@@ -1794,8 +1877,11 @@ async function ensureGenericProjectItem(project, genericKey, targetWidth, target
   const config = GENERIC_ITEM_TEMPLATES[genericKey];
   if (!config) throw new Error(`Generic item "${genericKey}" has no UXP template mapping yet.`);
 
-  log("reading bundled template json");
-  const json = await readBundledTemplateJson("assets/template_project/generic_item_templates.json");
+  if (!cachedGenericItemTemplatesJson) {
+    log("reading bundled template json");
+    cachedGenericItemTemplatesJson = await readBundledTemplateJson("assets/template_project/generic_item_templates.json");
+  }
+  const json = cachedGenericItemTemplatesJson;
   const section = json[config.configKey];
   const templates = section && Array.isArray(section.templates) ? section.templates : [];
   if (templates.length === 0) throw new Error(`No template entries configured for "${genericKey}".`);
@@ -1815,8 +1901,15 @@ async function ensureGenericProjectItem(project, genericKey, targetWidth, target
   const expectedName = expectedGenericItemName(config.displayLabel, chosen.width, chosen.height);
   const rootItem = await project.getRootItem();
 
-  log("searching for an already-existing item");
-  const existing = await findFirstProjectItemRecursive(rootItem, (item) => (item.name || "") === expectedName);
+  log("searching FX.palette_Assets for an already-existing item");
+  const assetsBin = await findDirectChildBin(rootItem, "FX.palette_Assets");
+  let existing = assetsBin
+    ? await findFirstProjectItemRecursive(assetsBin, (item) => (item.name || "") === expectedName)
+    : null;
+  if (!existing) {
+    log("searching project tree for an already-existing item");
+    existing = await findFirstProjectItemRecursive(rootItem, (item) => (item.name || "") === expectedName);
+  }
   if (existing) { log("found existing item, done"); return { projectItem: existing, imported: false, templateName: chosen.name }; }
 
   log("resolving bundled template project path");
@@ -1828,10 +1921,12 @@ async function ensureGenericProjectItem(project, genericKey, targetWidth, target
   // even got looked for, let alone moved - the exact same class of bug the sequence-cleanup diff
   // below was already fixed for.
   const beforeChildren = await rootItem.getItems();
-  const beforeIds = new Set();
-  for (const item of Array.isArray(beforeChildren) ? beforeChildren : []) {
-    try { beforeIds.add(await item.getId()); } catch (error) { /* items with no id can't be diffed by id */ }
-  }
+  const beforeIdList = await Promise.all(
+    (Array.isArray(beforeChildren) ? beforeChildren : []).map(async (item) => {
+      try { return await item.getId(); } catch (error) { return null; }
+    })
+  );
+  const beforeIds = new Set(beforeIdList.filter((id) => id !== null));
   const beforeSequences = await project.getSequences();
   const beforeSequenceGuids = new Set(beforeSequences.map((sequence) => guidToString(sequence.guid)));
 
@@ -1841,12 +1936,13 @@ async function ensureGenericProjectItem(project, genericKey, targetWidth, target
   if (!importSucceeded) throw new Error("Premiere rejected importing the generic-item template project.");
 
   const afterChildren = await rootItem.getItems();
-  const newRootItems = [];
-  for (const item of Array.isArray(afterChildren) ? afterChildren : []) {
-    let id = null;
-    try { id = await item.getId(); } catch (error) { id = null; }
-    if (id === null || !beforeIds.has(id)) newRootItems.push(item);
-  }
+  const afterList = Array.isArray(afterChildren) ? afterChildren : [];
+  const afterIdList = await Promise.all(
+    afterList.map(async (item) => {
+      try { return await item.getId(); } catch (error) { return null; }
+    })
+  );
+  const newRootItems = afterList.filter((_item, idx) => afterIdList[idx] === null || !beforeIds.has(afterIdList[idx]));
   log(`${newRootItems.length} new root item(s) after import`);
 
   let resolvedItem = null;
@@ -2212,7 +2308,16 @@ async function insertSelectedProjectItem(action) {
   };
 }
 
-async function readDiagnostics() {
+// payload.include picks the parts to build: "project" (sequence names and guids), "projectSelection",
+// "selection" (the timeline selection) and "catalogs". Absent, everything but the catalogs is built.
+// Each part is read through the host, and the companion asks for this during a Nest (a codename, a
+// snapshot, the audio-track check) where the catalogs - thousands of names - are never used.
+async function readDiagnostics(action) {
+  const requested = action && action.payload && Array.isArray(action.payload.include)
+    ? new Set(action.payload.include)
+    : null;
+  const wants = (part) => (requested ? requested.has(part) : part !== "catalogs");
+
   const result = {
     capturedAt: new Date().toISOString(),
     host: {
@@ -2223,33 +2328,37 @@ async function readDiagnostics() {
     project: null,
     sequence: null,
     projectSelection: { count: 0, items: [] },
-    timelineSelection: { count: 0, items: [] },
-    catalogs: await readCatalogs()
+    timelineSelection: { count: 0, items: [] }
   };
+  if (wants("catalogs")) result.catalogs = await readCatalogs();
 
   const project = await premiere.Project.getActiveProject();
   if (!project) return result;
 
-  const projectSequences = await project.getSequences();
-  result.project = {
-    name: project.name || null,
-    guid: guidToString(project.guid),
-    // Lets a caller compute a collision-free default name (e.g. the companion's FXN-NNN Nest
-    // codename scheme) against real project state instead of guessing at a number.
-    sequenceNames: (Array.isArray(projectSequences) ? projectSequences : []).map((entry) => entry.name || null),
-    // GUIDs let the companion snapshot the project before a native (keystroke-driven) Nest and
-    // hand the snapshot back to timeline.organizeNativeNest to find the sequence Premiere created.
-    sequences: (Array.isArray(projectSequences) ? projectSequences : []).map((entry) => ({
-      name: entry.name || null,
-      guid: guidToString(entry.guid)
-    }))
-  };
+  if (wants("project")) {
+    const projectSequences = await project.getSequences();
+    result.project = {
+      name: project.name || null,
+      guid: guidToString(project.guid),
+      // Lets a caller compute a collision-free default name (e.g. the companion's FXN-NNN Nest
+      // codename scheme) against real project state instead of guessing at a number.
+      sequenceNames: (Array.isArray(projectSequences) ? projectSequences : []).map((entry) => entry.name || null),
+      // GUIDs let the companion snapshot the project before a native (keystroke-driven) Nest and
+      // hand the snapshot back to timeline.organizeNativeNest to find the sequence Premiere created.
+      sequences: (Array.isArray(projectSequences) ? projectSequences : []).map((entry) => ({
+        name: entry.name || null,
+        guid: guidToString(entry.guid)
+      }))
+    };
+  }
 
-  const projectSelection = await premiere.ProjectUtils.getSelection(project);
-  if (projectSelection) {
-    const projectItems = await projectSelection.getItems();
-    result.projectSelection.items = await Promise.all(projectItems.map(describeProjectItem));
-    result.projectSelection.count = result.projectSelection.items.length;
+  if (wants("projectSelection")) {
+    const projectSelection = await premiere.ProjectUtils.getSelection(project);
+    if (projectSelection) {
+      const projectItems = await projectSelection.getItems();
+      result.projectSelection.items = await Promise.all(projectItems.map(describeProjectItem));
+      result.projectSelection.count = result.projectSelection.items.length;
+    }
   }
 
   const sequence = await project.getActiveSequence();
@@ -2260,7 +2369,7 @@ async function readDiagnostics() {
     guid: guidToString(sequence.guid)
   };
 
-  const selection = await sequence.getSelection();
+  const selection = wants("selection") ? await sequence.getSelection() : null;
   if (selection) {
     const trackItems = await selection.getTrackItems();
     const selectedTrackItems = Array.isArray(trackItems) ? trackItems : [];
@@ -2277,6 +2386,67 @@ async function readDiagnostics() {
   }
 
   return result;
+}
+
+// With reconstructEasing a preset's animated parameter is rebuilt as one keyframe per frame, each a few
+// host calls (about a millisecond measured). A preset animated over minutes (a 12 minute shake) would
+// need tens of thousands per parameter and outlast the companion's deadline for it, so a preset gets a
+// budget of keyframes in total; the default keeps every ordinary preset at one per frame.
+const DEFAULT_MAX_RECONSTRUCTED_KEYFRAMES = 12000;
+
+// Which frames of an animation `segments` frames long get a keyframe. Within the budget: all of them.
+// Past it: every `step`-th frame, plus the first, the last and the frame nearest each of the preset's
+// own keyframes, so what the preset anchors is never skipped. Every chosen frame is one the dense
+// version would also have had, so each sampled value is exactly on the dense curve.
+function chooseSampleFrames(segments, budget, sourceKeys, originTicks, durationSeconds) {
+  if (segments + 1 <= budget) {
+    return { frames: Array.from({ length: segments + 1 }, (_, frame) => frame), step: 1 };
+  }
+  const step = Math.ceil(segments / Math.max(1, budget - 1));
+  const wanted = new Set([0, segments]);
+  for (let frame = step; frame < segments; frame += step) wanted.add(frame);
+  sourceKeys.forEach((key) => {
+    const offsetSeconds = (key.ticks - originTicks) / 254016000000;
+    const frame = durationSeconds > 0 ? Math.round((offsetSeconds / durationSeconds) * segments) : 0;
+    if (frame >= 0 && frame <= segments) wanted.add(frame);
+  });
+  return { frames: Array.from(wanted).sort((a, b) => a - b), step };
+}
+
+// A preset apply puts its effects on the clip in one transaction and writes their parameters in a
+// second. When the second fails the effects would stay behind at their default values, a preset
+// applied by half, so they are taken out again here. Only what this apply appended is touched: if
+// the clip's effect chain is no longer exactly what it was plus those effects, or an effect is not
+// the one that was appended, nothing is removed and the caller tells the user to Undo instead.
+// createRemoveComponentAction is documented (Premiere 25.6+) but not yet host-tested.
+async function removeInsertedPresetComponents(project, creations) {
+  if (creations.length === 0) return { attempted: false, removed: false };
+  try {
+    const appendedPerChain = new Map();
+    creations.forEach(({ state }) => appendedPerChain.set(state, (appendedPerChain.get(state) || 0) + 1));
+    for (const [state, count] of appendedPerChain) {
+      if (await state.chain.getComponentCount() !== state.componentCountBefore + count) {
+        return { attempted: true, removed: false };
+      }
+    }
+    const removals = [];
+    for (const { state, entry } of creations) {
+      const component = await state.chain.getComponentAtIndex(entry.componentIndex);
+      if (!entry.filter.isAudio && await component.getMatchName() !== entry.filter.matchName) {
+        return { attempted: true, removed: false };
+      }
+      removals.push({ chain: state.chain, component });
+    }
+    let removed = false;
+    project.lockedAccess(() => {
+      removed = project.executeTransaction((compound) => {
+        removals.forEach(({ chain, component }) => compound.addAction(chain.createRemoveComponentAction(component)));
+      }, "FX.palette: Remove the effects of a preset that could not be applied");
+    });
+    return { attempted: true, removed: removed === true };
+  } catch (error) {
+    return { attempted: true, removed: false };
+  }
 }
 
 async function applyImportedEffectPreset(action) {
@@ -2336,14 +2506,20 @@ async function applyImportedEffectPreset(action) {
   if (!sequence) throw new Error("Open a sequence before applying the preset.");
   const targets = hasAudioFilters ? await getSelectedAudioClips(sequence) : await getSelectedVideoClips(sequence);
 
-  // Validate every target before mutating any of them, so one short clip aborts cleanly instead of
-  // leaving some clips modified and others not - partial application must never look like success.
-  for (const target of targets) {
-    const durationSeconds = (await target.getDuration()).seconds;
-    if (durationSeconds < longestSeconds) throw new Error(`Clip "${await target.getName()}" is shorter than the imported preset animation.`);
-  }
+  // A clip shorter than the preset's animation gets the part of the animation that fits: keyframes past
+  // the end of the clip would never play, so the animation is cut at the clip's last frame (with the
+  // value it has there) instead of the preset being refused. Reported as animationCutAtClipEnd.
+  const clipDurationSeconds = new Map();
+  for (const target of targets) clipDurationSeconds.set(target, (await target.getDuration()).seconds);
+  let animationCut = false;
 
   const fps = (reconstructEasing && animatedEndOffsetsSeconds.length) ? await getSequenceFramesPerSecond(sequence) : null;
+  const requestedBudget = Number(action.payload.maxKeyframes);
+  const maxKeyframesTotal = Number.isFinite(requestedBudget) && requestedBudget > 0
+    ? Math.floor(requestedBudget)
+    : DEFAULT_MAX_RECONSTRUCTED_KEYFRAMES;
+  const perParameterBudget = Math.max(2, Math.floor(maxKeyframesTotal / Math.max(1, animatedEndOffsetsSeconds.length * targets.length)));
+  let samplingReduced = false;
 
   // Resolve per-clip state up front: its component chain, source In Point, and per-filter
   // placement (existing intrinsic component vs. one that still needs to be created).
@@ -2365,14 +2541,19 @@ async function applyImportedEffectPreset(action) {
         resolvedFilters.push({ filter, intrinsic: false, componentIndex: null });
       }
     }
-    targetStates.push({ target, chain, targetInPoint, resolvedFilters, componentCountBefore: await chain.getComponentCount() });
+    targetStates.push({ target, chain, targetInPoint, resolvedFilters, componentCountBefore: await chain.getComponentCount(), clipSeconds: clipDurationSeconds.get(target) });
   }
 
   // Insertion happens in one compound transaction across every clip, matching the single-Undo
   // convention already established by this project's other multi-clip probes.
   const creations = [];
   for (const state of targetStates) {
+    // A video effect goes where Premiere puts one applied by hand (after the fixed components, and after
+    // a text/shape clip's Graphic Group), keeping the preset's own order; audio effects go at the end.
+    const videoBase = await firstEffectIndex(state.chain);
+    let videoCreated = 0;
     for (const entry of state.resolvedFilters.filter((candidate) => !candidate.intrinsic)) {
+      if (!entry.filter.isAudio) { entry.insertionIndex = videoBase + videoCreated; videoCreated += 1; }
       // AudioFilterFactory resolves by display name and takes the target item so it can create a
       // component already matching that clip's channel configuration, unlike VideoFilterFactory's
       // plain match-name creation. This mirrors the already host-tested timeline.applyAudioEffect
@@ -2388,112 +2569,170 @@ async function applyImportedEffectPreset(action) {
     insertionTransactionSucceeded = false;
     project.lockedAccess(() => {
       insertionTransactionSucceeded = project.executeTransaction((compound) => {
-        creations.forEach(({ state, component }) => compound.addAction(state.chain.createAppendComponentAction(component)));
+        creations.forEach(({ state, entry, component }) => {
+          compound.addAction(entry.filter.isAudio
+            ? state.chain.createAppendComponentAction(component)
+            : state.chain.createInsertComponentAction(component, entry.insertionIndex));
+        });
       }, `FX.palette: Insert ${preset.name}`);
     });
     if (!insertionTransactionSucceeded) throw new Error("Premiere rejected the preset component insertion.");
   }
-  const createdCountByState = new Map();
+  const audioCreatedByState = new Map();
   creations.forEach(({ state, entry }) => {
-    const already = createdCountByState.get(state) || 0;
-    entry.componentIndex = state.componentCountBefore + already;
-    createdCountByState.set(state, already + 1);
+    if (!entry.filter.isAudio) { entry.componentIndex = entry.insertionIndex; return; }
+    const videoCount = creations.filter((c) => c.state === state && !c.entry.filter.isAudio).length;
+    const already = audioCreatedByState.get(state) || 0;
+    entry.componentIndex = state.componentCountBefore + videoCount + already;
+    audioCreatedByState.set(state, already + 1);
   });
 
   const prepared = [];
-  for (const state of targetStates) {
-    for (const entry of state.resolvedFilters) {
-      const filter = entry.filter;
-      const component = await state.chain.getComponentAtIndex(entry.componentIndex);
-      for (const item of filter.preparedParameters) {
-        if (item.mode === "skipped") continue;
-        const parameter = await component.getParam(item.source.index);
-        const filterLabel = filter.isAudio ? `${filter.displayName} (audio)` : filter.matchName;
-        const context = `clip "${await state.target.getName()}", filter ${filterLabel}, parameter ${item.source.index} (${item.source.name || "unnamed"}, controlType ${item.source.controlType})`;
-        try {
-          if (item.mode === "static") {
-            const keyframe = await parameter.createKeyframe(item.hostValue);
-            prepared.push({ state, filter, item, parameter, mode: "static", keyframe });
-            continue;
-          }
-          const originTicks = item.sourceKeys[0].ticks;
-          const durationSeconds = (item.sourceKeys[item.sourceKeys.length - 1].ticks - originTicks) / 254016000000;
-          // How far this parameter's own animation starts after the preset's shared AnchorInPoint.
-          // Zero for a parameter that starts immediately; positive for one staggered relative to
-          // another animated parameter in the same preset (see the AnchorInPoint comment above).
-          const startOffsetSeconds = (originTicks - filter.anchorInPointTicks) / 254016000000;
-          const keys = [];
-          if (reconstructEasing) {
-            const segments = Math.max(1, Math.round(durationSeconds * fps));
-            for (let frame = 0; frame <= segments; frame += 1) {
-              const localOffsetSeconds = durationSeconds * (frame / segments);
-              const sampledValue = item.valueType === "point"
-                ? sampleImportedPointCurve(item.sourceKeys, localOffsetSeconds, fps).value
-                : sampleImportedScalarCurve(item.sourceKeys, localOffsetSeconds, fps).value;
-              const keyframe = await parameter.createKeyframe(createHostValue({ type: item.valueType, value: sampledValue }));
-              keyframe.position = state.targetInPoint.add(premiere.TickTime.createWithSeconds(startOffsetSeconds + localOffsetSeconds));
-              if (typeof keyframe.setTemporalInterpolationMode === "function") {
-                await keyframe.setTemporalInterpolationMode(premiere.Constants.InterpolationMode.LINEAR);
+  let parameterTransactionSucceeded = false;
+  try {
+    for (const state of targetStates) {
+      for (const entry of state.resolvedFilters) {
+        const filter = entry.filter;
+        const component = await state.chain.getComponentAtIndex(entry.componentIndex);
+        for (const item of filter.preparedParameters) {
+          if (item.mode === "skipped") continue;
+          const parameter = await component.getParam(item.source.index);
+          const filterLabel = filter.isAudio ? `${filter.displayName} (audio)` : filter.matchName;
+          const context = `clip "${await state.target.getName()}", filter ${filterLabel}, parameter ${item.source.index} (${item.source.name || "unnamed"}, controlType ${item.source.controlType})`;
+          try {
+            if (item.mode === "static") {
+              const keyframe = await parameter.createKeyframe(item.hostValue);
+              prepared.push({ state, filter, item, parameter, mode: "static", keyframe });
+              continue;
+            }
+            const TICKS_PER_SECOND = 254016000000;
+            const originTicks = item.sourceKeys[0].ticks;
+            const lastKeyTicks = item.sourceKeys[item.sourceKeys.length - 1].ticks;
+            const durationSeconds = (lastKeyTicks - originTicks) / TICKS_PER_SECOND;
+            const presetType = typeof filter.presetType === "number" ? filter.presetType : 1;
+
+            let timeScale = 1.0;
+            let startOffsetSeconds;
+            if (presetType === 2) {
+              // Anchor to Out Point: align AnchorOutPoint with the target clip's end.
+              const anchorOutTicks = filter.anchorOutPointTicks > 0 ? filter.anchorOutPointTicks : lastKeyTicks;
+              startOffsetSeconds = state.clipSeconds - ((anchorOutTicks - originTicks) / TICKS_PER_SECOND);
+            } else if (presetType === 0) {
+              // Scale: stretch/compress the source clip span proportionally to the target clip.
+              const sourceSpanSeconds = (filter.anchorOutPointTicks - filter.anchorInPointTicks) / TICKS_PER_SECOND;
+              timeScale = sourceSpanSeconds > 0 ? (state.clipSeconds / sourceSpanSeconds) : 1.0;
+              startOffsetSeconds = ((originTicks - filter.anchorInPointTicks) / TICKS_PER_SECOND) * timeScale;
+            } else {
+              // Anchor to In Point (default): align AnchorInPoint with the target clip's start.
+              startOffsetSeconds = (originTicks - filter.anchorInPointTicks) / TICKS_PER_SECOND;
+            }
+
+            const scaledDurationSeconds = durationSeconds * timeScale;
+            const visibleTargetStart = Math.max(0, -startOffsetSeconds);
+            const visibleTargetEnd = Math.min(scaledDurationSeconds, state.clipSeconds - startOffsetSeconds);
+            const visibleSeconds = visibleTargetEnd - visibleTargetStart;
+            const cutAtClipEdge = visibleTargetStart > 1e-6 || visibleTargetEnd < scaledDurationSeconds - 1e-6;
+            if (cutAtClipEdge) animationCut = true;
+            if (visibleSeconds <= 0) continue;   // this parameter's animation falls completely outside the clip
+
+            const keys = [];
+            let sampleStepFrames = null;
+            if (reconstructEasing) {
+              const segments = Math.max(1, Math.round(visibleSeconds * fps));
+              const shiftedOriginTicks = originTicks + Math.round((visibleTargetStart / timeScale) * TICKS_PER_SECOND);
+              const chosen = chooseSampleFrames(
+                segments,
+                perParameterBudget,
+                item.sourceKeys,
+                shiftedOriginTicks,
+                visibleSeconds / timeScale
+              );
+              sampleStepFrames = chosen.step;
+              if (chosen.step > 1) samplingReduced = true;
+              for (const frame of chosen.frames) {
+                const targetLocalOffset = cutAtClipEdge
+                  ? Math.min(visibleTargetStart + (frame / fps), visibleTargetEnd)
+                  : visibleTargetStart + (visibleSeconds * (frame / segments));
+                const sourceLocalOffset = timeScale > 0 ? (targetLocalOffset / timeScale) : targetLocalOffset;
+                const sampledValue = item.valueType === "point"
+                  ? sampleImportedPointCurve(item.sourceKeys, sourceLocalOffset, fps).value
+                  : sampleImportedScalarCurve(item.sourceKeys, sourceLocalOffset, fps).value;
+                const keyframe = await parameter.createKeyframe(createHostValue({ type: item.valueType, value: sampledValue }));
+                keyframe.position = state.targetInPoint.add(premiere.TickTime.createWithSeconds(startOffsetSeconds + targetLocalOffset));
+                if (typeof keyframe.setTemporalInterpolationMode === "function") {
+                  await keyframe.setTemporalInterpolationMode(premiere.Constants.InterpolationMode.LINEAR);
+                }
+                keys.push(keyframe);
               }
-              keys.push(keyframe);
+            } else {
+              for (const sourceKey of item.sourceKeys) {
+                const targetLocalOffset = ((sourceKey.ticks - originTicks) / TICKS_PER_SECOND) * timeScale;
+                if (targetLocalOffset < visibleTargetStart - 1e-6 || targetLocalOffset > visibleTargetEnd + 1e-6) continue;
+                const keyframe = await parameter.createKeyframe(createHostValue(sourceKey.value));
+                keyframe.position = state.targetInPoint.add(premiere.TickTime.createWithSeconds(startOffsetSeconds + targetLocalOffset));
+                keys.push(keyframe);
+              }
             }
-          } else {
-            for (const sourceKey of item.sourceKeys) {
-              const localOffsetSeconds = (sourceKey.ticks - originTicks) / 254016000000;
-              const keyframe = await parameter.createKeyframe(createHostValue(sourceKey.value));
-              keyframe.position = state.targetInPoint.add(premiere.TickTime.createWithSeconds(startOffsetSeconds + localOffsetSeconds));
-              keys.push(keyframe);
-            }
+            prepared.push({
+              state, filter, item, parameter, mode: "animated", keys, durationSeconds: scaledDurationSeconds, startOffsetSeconds, sampleStepFrames,
+              sampleStrategy: reconstructEasing ? "frame-sampled-approximation" : "principal-keys-only"
+            });
+          } catch (error) {
+            const message = error && error.message ? error.message : String(error);
+            throw new Error(`${message} (${context}, mode ${item.mode}${item.mode === "static" ? `, parsed value ${JSON.stringify(item.hostValue instanceof premiere.Color ? { r: item.hostValue.red, g: item.hostValue.green, b: item.hostValue.blue, a: item.hostValue.alpha } : item.hostValue)}` : `, valueType ${item.valueType}`})`);
           }
-          prepared.push({
-            state, filter, item, parameter, mode: "animated", keys, durationSeconds, startOffsetSeconds,
-            sampleStrategy: reconstructEasing ? "frame-sampled-approximation" : "principal-keys-only"
-          });
-        } catch (error) {
-          const message = error && error.message ? error.message : String(error);
-          throw new Error(`${message} (${context}, mode ${item.mode}${item.mode === "static" ? `, parsed value ${JSON.stringify(item.hostValue instanceof premiere.Color ? { r: item.hostValue.red, g: item.hostValue.green, b: item.hostValue.blue, a: item.hostValue.alpha } : item.hostValue)}` : `, valueType ${item.valueType}`}). The preset's effects were already inserted in a separate transaction; Undo once to remove them.`);
         }
       }
     }
+
+    project.lockedAccess(() => {
+      parameterTransactionSucceeded = project.executeTransaction((compound) => {
+        prepared.forEach((entry) => {
+          if (entry.mode === "static") { compound.addAction(entry.parameter.createSetValueAction(entry.keyframe, false)); return; }
+          compound.addAction(entry.parameter.createSetTimeVaryingAction(true));
+          entry.keys.forEach((keyframe) => compound.addAction(entry.parameter.createAddKeyframeAction(keyframe)));
+        });
+      }, `FX.palette: Apply ${preset.name}`);
+    });
+    if (!parameterTransactionSucceeded) throw new Error("Premiere rejected the imported preset parameter transaction.");
+  } catch (error) {
+    // The effects are already on the clip at this point; leave it as it was.
+    const reason = String(error && error.message ? error.message : error).replace(/\.\s*$/, "");
+    const rollback = await removeInsertedPresetComponents(project, creations);
+    if (!rollback.attempted) throw new Error(reason + ".");
+    throw new Error(rollback.removed
+      ? `${reason}. The preset's effects were inserted and have been removed again, so the clip is as it was (the removal is one more step in Undo history).`
+      : `${reason}. The preset's effects were already inserted and could not be removed automatically; Undo once to remove them.`);
   }
 
-  let parameterTransactionSucceeded = false;
-  project.lockedAccess(() => {
-    parameterTransactionSucceeded = project.executeTransaction((compound) => {
-      prepared.forEach((entry) => {
-        if (entry.mode === "static") { compound.addAction(entry.parameter.createSetValueAction(entry.keyframe, false)); return; }
-        compound.addAction(entry.parameter.createSetTimeVaryingAction(true));
-        entry.keys.forEach((keyframe) => compound.addAction(entry.parameter.createAddKeyframeAction(keyframe)));
-      });
-    }, `FX.palette: Apply ${preset.name}`);
-  });
-  if (!parameterTransactionSucceeded) throw new Error("Premiere rejected the imported preset parameter transaction.");
-
+  const includeVerification = action.payload.includeVerification === true;
   const perClip = [];
   for (const state of targetStates) {
     const verification = [];
-    for (const entry of state.resolvedFilters) {
-      const component = await state.chain.getComponentAtIndex(entry.componentIndex);
-      // Read every parameter back from the host rather than trusting what was requested, so a wrong
-      // value (or a wrong choice among audio channel-configuration variants) shows up here instead
-      // of requiring a screenshot from Effect Controls to catch.
-      const parameters = [];
-      for (let parameterIndex = 0; parameterIndex < await component.getParamCount(); parameterIndex += 1) {
-        const parameter = await component.getParam(parameterIndex);
-        parameters.push({
-          index: parameterIndex,
-          displayName: parameter.displayName || null,
-          startValue: serializePresetProbeValue(await parameter.getStartValue())
+    if (includeVerification) {
+      for (const entry of state.resolvedFilters) {
+        const component = await state.chain.getComponentAtIndex(entry.componentIndex);
+        // Read every parameter back from the host rather than trusting what was requested, so a wrong
+        // value (or a wrong choice among audio channel-configuration variants) shows up here instead
+        // of requiring a screenshot from Effect Controls to catch.
+        const parameters = [];
+        for (let parameterIndex = 0; parameterIndex < await component.getParamCount(); parameterIndex += 1) {
+          const parameter = await component.getParam(parameterIndex);
+          parameters.push({
+            index: parameterIndex,
+            displayName: parameter.displayName || null,
+            startValue: serializePresetProbeValue(await parameter.getStartValue())
+          });
+        }
+        verification.push({
+          index: entry.componentIndex,
+          intrinsic: entry.intrinsic,
+          requestedMatchName: entry.filter.matchName,
+          resultingMatchName: await component.getMatchName(),
+          displayName: await component.getDisplayName(),
+          parameters
         });
       }
-      verification.push({
-        index: entry.componentIndex,
-        intrinsic: entry.intrinsic,
-        requestedMatchName: entry.filter.matchName,
-        resultingMatchName: await component.getMatchName(),
-        displayName: await component.getDisplayName(),
-        parameters
-      });
     }
     const clipPrepared = prepared.filter((entry) => entry.state === state);
     const clipAnimated = clipPrepared.filter((entry) => entry.mode === "animated");
@@ -2507,7 +2746,8 @@ async function applyImportedEffectPreset(action) {
         filterMatchName: entry.filter.matchName, index: entry.item.source.index, name: entry.item.source.name,
         valueType: entry.item.valueType, sourceKeyframeCount: entry.item.sourceKeys.length,
         appliedKeyframeCount: entry.keys.length, durationSeconds: entry.durationSeconds,
-        startOffsetSeconds: entry.startOffsetSeconds, sampleStrategy: entry.sampleStrategy
+        startOffsetSeconds: entry.startOffsetSeconds, sampleStrategy: entry.sampleStrategy,
+        sampleStepFrames: entry.sampleStepFrames
       })),
       verification
     });
@@ -2516,6 +2756,8 @@ async function applyImportedEffectPreset(action) {
   return {
     preset: { name: preset.name, category: preset.category },
     reconstructEasing,
+    samplingReduced,
+    animationCutAtClipEnd: animationCut,
     hasAudioFilters,
     targetClipCount: targets.length,
     sourceFilterCount: preset.filters.length,
@@ -2531,6 +2773,7 @@ async function applyImportedEffectPreset(action) {
     reproductionModel: reconstructEasing ? "prfpset-frame-sampled-approximation" : "prfpset-principal-keyframes-only",
     fidelityNote: reconstructEasing
       ? "Frame-sampled easing is an approximation; the official UXP API exposes no Point/scalar tangent or velocity surface to restore exact curves. Host-verified accurate for typical speed/influence values; a keyframe with 100% influence on both sides (an extreme, uncommon ease setting) is a known-inaccurate case - see derivePrfpsetTemporalCurve's comment."
+        + (samplingReduced ? " This preset is animated over so long that frames were sampled sparser than one per frame (sampleStepFrames); the first, the last and the preset's own keyframes are kept, and every sample is on the full-density curve." : "")
       : "Effects, static values and principal keyframe values/times are preserved; no dense helper keys are generated to imitate unavailable easing.",
     undoModelExpected: creations.length
       ? ["Undo imported preset parameters", "Undo inserted preset effects"]
@@ -2560,24 +2803,15 @@ const ACTION_HANDLERS = {
   "timeline.checkTrackAvailability": checkTrackAvailability
 };
 
-// projectItems.setColorLabel is not a product feature (the user confirmed they don't use Project-
-// panel item labels) and was removed from ACTION_HANDLERS/SUPPORTED_ACTIONS - it is no longer
-// reachable via the transport or the diagnostics panel. setSelectedProjectItemLabel itself stays,
-// called directly here rather than through executionAdapter.execute(), only so the 0.16.0
-// headless-command proof ("the plugin can run with no panel open at all") keeps working without
-// needing a second action wired up just to prove the same thing again.
-async function runHeadlessSetVioletLabelCommand() {
-  let result;
-  try {
-    const data = await setSelectedProjectItemLabel({ payload: { labelName: "VIOLET" } });
-    result = { ok: true, schemaVersion: 1, actionType: "projectItems.setColorLabel", data };
-  } catch (error) {
-    result = {
-      ok: false, schemaVersion: 1, actionType: "projectItems.setColorLabel",
-      error: { code: "EXECUTION_FAILED", message: error && error.message ? error.message : String(error) }
-    };
-  }
-  console.log("FX.palette headless command result:", JSON.stringify(result));
+// UXP Manifest v5 requires at least one entrypoint even for headless plugins. Rather than
+// exposing a legacy mutation command in Premiere's Plugins menu, this command cleanly restarts
+// the companion WebSocket transport and reloads the persisted .prfpset catalog token.
+async function runReconnectCompanionCommand() {
+  transport.stop();
+  transport.start(ACTION_HANDLERS, executionAdapter);
+  await restoreImportedPresetCatalogFromToken();
+  const result = { ok: true, transport: transport.getStatus() };
+  console.log("FX.palette reconnect command result:", JSON.stringify(result));
   return result;
 }
 
@@ -2592,7 +2826,7 @@ entrypoints.setup({
     destroy() { transport.stop(); }
   },
   commands: {
-    headlessSetVioletLabel: runHeadlessSetVioletLabelCommand
+    reconnectCompanion: runReconnectCompanionCommand
   }
   // No "panels" entry: the shipped plugin shows no UI inside Premiere at all - everything
   // user-facing is the companion's own hotkey-triggered search palette. The former diagnostics
