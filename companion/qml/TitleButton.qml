@@ -1,12 +1,9 @@
 import QtQuick
 import "."
 
-// Minimise / maximise / close. The maximise button's clicks and hover arrive through
-// window_chrome on Windows (it reports that area as the native maximise button, which is
-// what brings up the snap-layouts flyout); the MouseArea covers every other platform.
 Rectangle {
     id: button
-    property string glyph: "close"      // min | max | restore | close
+    property string glyph: "close"
     property bool danger: false
     property bool externalHover: false
     signal clicked()
@@ -31,7 +28,7 @@ Rectangle {
             const c = getContext("2d")
             c.reset()
             c.strokeStyle = "" + tint
-            c.lineWidth = 1
+            c.lineWidth = 1.1
             if (button.glyph === "min") {
                 c.beginPath(); c.moveTo(0, 5.5); c.lineTo(10, 5.5); c.stroke()
             } else if (button.glyph === "max") {

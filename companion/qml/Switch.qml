@@ -1,22 +1,22 @@
 import QtQuick
 import "."
 
-// `checked` mirrors the view-model; a click only *asks* (toggled), so a refused change
-// (Windows declining start-up, say) leaves the switch where it was.
+// Compact tight-cornered studio toggle switch.
 Item {
     id: control
     property bool checked: false
     signal toggled(bool checked)
 
-    width: 36; height: 20
+    width: 34; height: 18
     activeFocusOnTab: true
     Accessible.role: Accessible.CheckBox
     Accessible.checked: checked
 
     Rectangle {
         anchors.fill: parent
-        radius: height / 2
+        radius: Theme.radiusSm
         color: control.checked ? Theme.accent : Theme.surfaceOverlay
+        border.width: 1
         border.color: control.checked || control.activeFocus ? Theme.accent : Theme.border
         Behavior on color {
             enabled: Theme.animationsEnabled
@@ -24,9 +24,9 @@ Item {
         }
     }
     Rectangle {
-        width: 14; height: 14; radius: 7; y: 3
+        width: 12; height: 12; radius: 2; y: 3
         x: control.checked ? control.width - width - 3 : 3
-        color: "white"
+        color: control.checked ? "#0B0C0F" : Theme.textMuted
         Behavior on x {
             enabled: Theme.animationsEnabled
             NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard }

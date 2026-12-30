@@ -1,13 +1,13 @@
 import QtQuick
 import "."
 
-// The FX.palette app window: our own title bar (window_chrome keeps it a real Windows
-// window), a labelled rail, and one page per section.
+// Reformulated FX.palette Settings window: compact top icon navigation (no bulky left
+// sidebar, no redundant status pills), full-width clean hairline content.
 Window {
     id: win
     objectName: "appWindow"
-    width: 920; height: 620
-    minimumWidth: 760; minimumHeight: 520
+    width: 760; height: 640
+    minimumWidth: 640; minimumHeight: 480
     visible: false
     color: Theme.surface
     title: "FX.palette"
@@ -24,7 +24,6 @@ Window {
             section = name
     }
 
-    // Closing keeps the window, and what you were doing in it, alive; it is only hidden.
     onClosing: (close) => { close.accepted = false; win.hide() }
 
     Rectangle {
@@ -32,7 +31,7 @@ Window {
         objectName: "titleBar"
         width: parent.width; height: win.chromeTitleHeight
         color: Theme.surfaceRaised
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
 
         Row {
             x: Theme.spaceLg + 2
@@ -41,14 +40,15 @@ Window {
             AppLogo { anchors.verticalCenter: parent.verticalCenter }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: "FX.palette"; color: Theme.text
-                font.family: Theme.fontFamily; font.pixelSize: 13; font.bold: true
+                text: "FX.palette"
+                color: Theme.text
+                font.family: Theme.displayFamily; font.pixelSize: 14
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: i18n.t("app_window_title") + i18n.retranslate
                 color: Theme.textFaint
-                font.family: Theme.fontFamily; font.pixelSize: 13
+                font.family: Theme.fontFamily; font.pixelSize: 12
             }
         }
 
@@ -66,15 +66,19 @@ Window {
         }
     }
 
+    // Compact horizontal top icon navigation bar (replaces the left sidebar).
     Rectangle {
         id: rail
         objectName: "rail"
         y: titleBar.height
-        width: 80; height: parent.height - titleBar.height
+        width: parent.width; height: 38
         color: Theme.surface
-        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
-        Column {
-            x: Theme.spaceSm; y: Theme.spaceMd
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
+
+        Row {
+            width: Math.min(parent.width - 48, 680)
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spaceXs
             Repeater {
                 model: win.sections
@@ -93,15 +97,15 @@ Window {
     Item {
         id: pages
         objectName: "sectionHost"
-        x: rail.width; y: titleBar.height
-        width: parent.width - rail.width; height: parent.height - titleBar.height
+        x: 0; y: titleBar.height + rail.height
+        width: parent.width; height: parent.height - titleBar.height - rail.height
 
         SectionPage {
             objectName: "page_general"
             anchors.fill: parent
             visible: win.section === "general"
             title: i18n.t("section_general") + i18n.retranslate
-            description: i18n.t("section_general_desc") + i18n.retranslate
+            description: ""
             GeneralSection {}
         }
         SectionPage {
@@ -110,7 +114,7 @@ Window {
             visible: win.section === "shortcuts"
             fillsHeight: true
             title: i18n.t("section_shortcuts") + i18n.retranslate
-            description: i18n.t("section_shortcuts_desc") + i18n.retranslate
+            description: ""
             ShortcutsSection {}
         }
         SectionPage {
@@ -119,7 +123,7 @@ Window {
             visible: win.section === "aliases"
             fillsHeight: true
             title: i18n.t("section_aliases") + i18n.retranslate
-            description: i18n.t("section_aliases_desc") + i18n.retranslate
+            description: ""
             AliasesSection {}
         }
         SectionPage {
@@ -128,7 +132,7 @@ Window {
             visible: win.section === "combos"
             fillsHeight: true
             title: i18n.t("section_combos") + i18n.retranslate
-            description: i18n.t("section_combos_desc") + i18n.retranslate
+            description: ""
             CombosSection {}
         }
         SectionPage {
@@ -136,11 +140,10 @@ Window {
             anchors.fill: parent
             visible: win.section === "diagnostics"
             title: i18n.t("section_diagnostics") + i18n.retranslate
-            description: i18n.t("section_diagnostics_desc") + i18n.retranslate
+            description: ""
             DiagnosticsSection {}
         }
 
-        // A diagnostic's "Edit shortcuts" action moves the window to that section.
         Connections {
             target: diagnostics
             function onSectionRequested(name) { win.showSection(name) }

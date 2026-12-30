@@ -6,24 +6,25 @@ import "."
 Window {
     id: root
 
-    // Transparent room on every side for the QML-drawn shadow. QuickWindowAdapter
-    // subtracts it, so the window controller still places the visible palette.
     readonly property int shadowMargin: Theme.shadowMargin
 
     width: metrics.windowWidth + 2 * shadowMargin
     height: frame.height + 2 * shadowMargin
     color: "transparent"
-    // MUST be WindowStaysOnTopHint. The short "Qt.WindowStaysOnTop" parses without a
-    // warning and silently does nothing, which drops the palette behind Premiere.
     flags: Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
 
-    // Lets the Python tests read the singleton's tokens.
     readonly property var themeProbe: Theme
 
     property alias searchText: searchField.text
 
-    // Height of the shell with the result list fully open, whatever it shows right now.
-    // Python reserves this much room below the search field when it places the window.
+    property color activeAccent: resultList.currentItem && resultList.visible
+                                 ? resultList.currentItem.accent
+                                 : metrics.accentFor(vm.activeCategory ? vm.activeCategory : "Todos")
+    Behavior on activeAccent {
+        enabled: Theme.animationsEnabled
+        ColorAnimation { duration: Theme.durFast }
+    }
+
     readonly property int shellExpandedHeight: content.implicitHeight - resultList.height
                                                - emptyState.height + metrics.resultsHeight
 
@@ -55,10 +56,6 @@ Window {
     function playOpen() { closeTimer.stop(); shellVisible = true }
     function playClose() { shellVisible = false; closeTimer.restart() }
 
-    // Tells Python when it is safe to actually hide the window. A Timer rather than the
-    // fade's onFinished: an animation inside a Behavior does not reliably emit finished,
-    // and with animations disabled the Behavior is skipped altogether -- either way the
-    // window would never hide. interval 0 fires on the next event-loop pass.
     Timer {
         id: closeTimer
         interval: Theme.animationsEnabled ? metrics.openAnimationMs : 0
@@ -69,12 +66,8 @@ Window {
     function focusSearch() { searchField.takeFocus() }
     readonly property bool searchHasFocus: searchField.inputHasFocus
 
-    // Live: switching "Interface animations" in the app window reaches every Behavior.
     Binding { target: Theme; property: "animationsEnabled"; value: metrics.animationsEnabled }
 
-    // The shadow and the shell move together, so nothing is on screen before the
-    // content is. Hidden, the frame rests slideDistance lower and transparent: opening
-    // slides it up into place while it fades in, closing slides it back down.
     Item {
         id: frame
         objectName: "shellFrame"
@@ -82,11 +75,6 @@ Window {
         width: metrics.windowWidth
         height: shell.height
 
-        // Each direction has its own curve -- decelerate into place on open, accelerate
-        // away on close -- so each gets its own transition. One Behavior with an easing
-        // bound to shellVisible does not work: QML may start the animation before that
-        // binding updates, and which one wins depends on the platform, so a direction
-        // silently ran the other's curve (on Windows, opening started slow, then snapped).
         state: root.shellVisible ? "shown" : "hidden"
         states: [
             State {
@@ -145,6 +133,8 @@ Window {
                     id: searchField
                     objectName: "searchField"
                     width: parent.width
+                    accentColor: root.activeAccent
+                    activeCategory: vm.activeCategory ? vm.activeCategory : "Todos"
                     onAccepted: root.applyRequested()
                     onAcceptedWithModifiers: (mods) => root.applyWithPlacementRequested(
                         (mods & Qt.ControlModifier) ? "BOTH" : "END"
@@ -153,17 +143,13 @@ Window {
                     onDismissed: root.dismissed()
                     onRefreshRequested: root.refreshRequested()
                     onCycleCategory: (step) => categoryBar.cycle(step)
+                    onClearCategoryRequested: vm.select_category("Todos")
                     onPinToggleRequested: vm.toggle_pin_selected()
                     onQuickApplyIndexRequested: (idx) => root.quickApplyIndexRequested(idx)
                     onTextChanged: vm.set_query(text)
                 }
 
-                Rectangle {
-                    width: parent.width
-                    height: 1
-                    color: Theme.border
-                }
-
+                // Keyboard category cycling controller (hidden: no permanent 8-tab bar clutter).
                 CategoryBar {
                     id: categoryBar
                     objectName: "categoryBar"
@@ -173,10 +159,18 @@ Window {
                     onCategoryPicked: (category) => vm.select_category(category)
                 }
 
+                Rectangle {
+                    visible: resultList.visible || emptyState.visible || nestPanel.open || footer.shown
+                    width: parent.width
+                    height: 1
+                    color: Theme.borderSubtle
+                }
+
                 NestPanel {
                     id: nestPanel
                     objectName: "nestPanel"
                     width: parent.width
+                    accentColor: root.activeAccent
                     onConfirmed: (name) => root.nestConfirmed(name)
                     onCancelled: root.nestCancelled()
                 }
@@ -185,11 +179,13 @@ Window {
                     id: resultList
                     objectName: "resultList"
                     width: parent.width
-                    height: vm.viewState === "results" ? metrics.resultsHeight : 0
+                    readonly property int fitHeight: count > 0
+                        ? Math.min(metrics.resultsHeight, count * metrics.rowHeight + topMargin + bottomMargin)
+                        : 0
+                    height: !nestPanel.open && vm.viewState === "results" ? fitHeight : 0
                     visible: height > 0
                     model: vm.results
                     currentIndex: vm.selectedIndex
-                    // With the strip hidden, listBottomSpacer below provides the gap.
                     bottomMargin: footer.shown ? Theme.spaceSm : 0
                     onRowClicked: (index) => vm.set_selected_index(index)
                     onRowActivated: (index) => { vm.set_selected_index(index); root.applyRequested() }
@@ -205,8 +201,8 @@ Window {
                     id: emptyState
                     objectName: "emptyState"
                     width: parent.width
-                    height: visible ? 84 : 0
-                    visible: vm.viewState === "message"
+                    height: visible ? 68 : 0
+                    visible: !nestPanel.open && vm.viewState === "message"
 
                     Text {
                         anchors.centerIn: parent
@@ -222,18 +218,12 @@ Window {
                     }
                 }
 
-                // Plain palette below the last band while the strip is hidden. The shell
-                // clips to a rectangle, not its rounded shape, so nothing may reach the
-                // bottom edge: scrolling rows, the list fade or the tab underline would
-                // paint over the rounded corners and the border.
                 Item {
                     objectName: "listBottomSpacer"
                     width: parent.width
-                    height: footer.shown ? 0 : Theme.spaceSm
+                    height: footer.shown ? 0 : (resultList.visible ? Theme.spaceSm : 0)
                 }
 
-                // Only the apply message, never the result count: the strip is empty,
-                // and collapsed, unless an apply has something to say.
                 Footer {
                     id: footer
                     objectName: "footer"

@@ -14,8 +14,7 @@ Card {
         hint: diagnostics.kysProfilePath.length > 0
               ? (i18n.t("kys_assistant_summary")
                  .replace("{bound}", diagnostics.kysBoundCount)
-                 .replace("{total}", diagnostics.kysTotalCount)
-                 + " · " + diagnostics.kysProfilePath)
+                 .replace("{total}", diagnostics.kysTotalCount))
               : (i18n.t("kys_assistant_no_profile") + i18n.retranslate)
         Row {
             spacing: Theme.spaceSm
@@ -43,6 +42,9 @@ Card {
         objectName: "kysAssistantNote"
         visible: diagnostics.kysNote.length > 0
         width: parent.width
+        leftPadding: Theme.spaceLg
+        rightPadding: Theme.spaceLg
+        bottomPadding: Theme.spaceSm
         wrapMode: Text.WordWrap
         text: diagnostics.kysNote
         color: Theme.textMuted
@@ -53,16 +55,19 @@ Card {
     Column {
         visible: card.expanded
         width: parent.width
+        leftPadding: Theme.spaceLg
+        rightPadding: Theme.spaceLg
+        bottomPadding: Theme.spaceMd
         spacing: 4
 
         Repeater {
             model: diagnostics.kysCommands
             delegate: Rectangle {
                 required property var modelData
-                width: parent.width
+                width: parent.width - 2 * Theme.spaceLg
                 height: 28
                 radius: Theme.radiusSm
-                color: Theme.surfaceOverlay
+                color: Theme.surface
 
                 Row {
                     anchors.fill: parent
@@ -72,7 +77,7 @@ Card {
 
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 8; height: 8; radius: 4
+                        width: 7; height: 7; radius: 3.5
                         color: modelData.bound ? Theme.success : Theme.warning
                     }
 

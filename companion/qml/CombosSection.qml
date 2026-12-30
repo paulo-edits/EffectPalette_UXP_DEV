@@ -2,8 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import "."
 
-// Manage Action Stacks (Combos): create combos, edit ordered steps, and pick new steps
-// from a searchable side panel.
+// Manage Action Stacks (Combos): properly padded combo cards, aligned headers & steps.
 Item {
     id: root
     objectName: "combosSection"
@@ -27,7 +26,7 @@ Item {
 
         Flickable {
             width: parent.width
-            height: parent.height - 44
+            height: parent.height - 40
             contentWidth: width
             contentHeight: combosColumn.implicitHeight + Theme.spaceLg
             clip: true
@@ -38,107 +37,148 @@ Item {
                 width: parent.width
                 spacing: Theme.spaceMd
 
-                Text {
+                Rectangle {
                     visible: combos.count === 0
                     width: parent.width
-                    topPadding: Theme.spaceLg
-                    horizontalAlignment: Text.AlignHCenter
-                    text: i18n.t("combos_empty") + i18n.retranslate
-                    color: Theme.textFaint
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.sizeBody
+                    height: 160
+                    radius: Theme.radiusLg
+                    color: Theme.surfaceRaised
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: Theme.spaceSm
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: i18n.t("combos_empty") + i18n.retranslate
+                            color: Theme.textMuted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.sizeBody
+                        }
+                    }
                 }
 
                 Repeater {
                     model: combos.combos
-                    delegate: Card {
+                    delegate: Rectangle {
                         id: comboCard
                         required property var modelData
                         width: combosColumn.width
+                        height: cardInner.implicitHeight + Theme.spaceLg * 2
+                        radius: Theme.radiusLg
+                        color: Theme.surfaceRaised
+                        border.width: 1
+                        border.color: Theme.borderSubtle
 
-                        Row {
-                            width: parent.width
+                        Column {
+                            id: cardInner
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.spaceLg
                             spacing: Theme.spaceSm
 
-                            TextField {
-                                id: nameInput
-                                implicitWidth: Math.max(180, parent.width - 140)
-                                text: comboCard.modelData.name
-                                onAccepted: combos.rename_combo(comboCard.modelData.id, text)
-                                onTextChanged: if (text.length > 0 && text !== comboCard.modelData.name) renameTimer.restart()
-                                Timer {
-                                    id: renameTimer
-                                    interval: 450
-                                    onTriggered: combos.rename_combo(comboCard.modelData.id, nameInput.text)
+                            Row {
+                                width: parent.width
+                                spacing: Theme.spaceSm
+
+                                TextField {
+                                    id: nameInput
+                                    width: Math.max(140, parent.width - addStepBtn.width - removeComboBtn.width - 2 * parent.spacing)
+                                    text: comboCard.modelData.name
+                                    onAccepted: combos.rename_combo(comboCard.modelData.id, text)
+                                    onTextChanged: if (text.length > 0 && text !== comboCard.modelData.name) renameTimer.restart()
+                                    Timer {
+                                        id: renameTimer
+                                        interval: 450
+                                        onTriggered: combos.rename_combo(comboCard.modelData.id, nameInput.text)
+                                    }
+                                }
+
+                                Button {
+                                    id: addStepBtn
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: i18n.t("combos_add_step") + i18n.retranslate
+                                    onClicked: combos.open_picker(comboCard.modelData.id)
+                                }
+
+                                IconButton {
+                                    id: removeComboBtn
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    tip: i18n.t("shortcuts_remove") + i18n.retranslate
+                                    onClicked: combos.remove_combo(comboCard.modelData.id)
                                 }
                             }
 
-                            Button {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: i18n.t("combos_add_step") + i18n.retranslate
-                                onClicked: combos.open_picker(comboCard.modelData.id)
-                            }
+                            Repeater {
+                                model: comboCard.modelData.steps
+                                delegate: Rectangle {
+                                    id: stepRow
+                                    required property var modelData
+                                    required property int index
+                                    width: cardInner.width
+                                    height: 34
+                                    radius: Theme.radiusMd
+                                    color: Theme.surface
+                                    border.width: 1
+                                    border.color: Theme.borderSubtle
 
-                            IconButton {
-                                anchors.verticalCenter: parent.verticalCenter
-                                tip: i18n.t("shortcuts_remove") + i18n.retranslate
-                                onClicked: combos.remove_combo(comboCard.modelData.id)
-                            }
-                        }
+                                    Row {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: Theme.spaceMd
+                                        anchors.rightMargin: Theme.spaceSm
+                                        spacing: Theme.spaceSm
 
-                        Repeater {
-                            model: comboCard.modelData.steps
-                            delegate: Rectangle {
-                                id: stepRow
-                                required property var modelData
-                                required property int index
-                                width: comboCard.width - 2 * Theme.spaceLg
-                                height: 34
-                                radius: Theme.radiusSm
-                                color: Theme.surfaceOverlay
+                                        Text {
+                                            id: stepNum
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 18
+                                            text: (stepRow.index + 1) + "."
+                                            color: Theme.textFaint
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.sizeCaption
+                                        }
 
-                                Row {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceSm
-                                    anchors.rightMargin: Theme.spaceSm
-                                    spacing: Theme.spaceSm
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Math.max(80, parent.width - stepNum.width - stepActions.width - 2 * parent.spacing)
+                                            text: stepRow.modelData.name
+                                            color: Theme.text
+                                            elide: Text.ElideRight
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.sizeBody
+                                        }
 
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: (stepRow.index + 1) + "."
-                                        color: Theme.textFaint
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.sizeCaption
-                                    }
+                                        Row {
+                                            id: stepActions
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: Theme.spaceXs
 
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: Math.max(80, parent.width - 130)
-                                        text: stepRow.modelData.name
-                                        color: Theme.text
-                                        elide: Text.ElideRight
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.sizeSmall
-                                    }
+                                            Button {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                implicitWidth: 26
+                                                implicitHeight: 24
+                                                text: "↑"
+                                                visible: stepRow.index > 0
+                                                onClicked: combos.move_step(comboCard.modelData.id, stepRow.index, -1)
+                                            }
 
-                                    Button {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "↑"
-                                        visible: stepRow.index > 0
-                                        onClicked: combos.move_step(comboCard.modelData.id, stepRow.index, -1)
-                                    }
+                                            Button {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                implicitWidth: 26
+                                                implicitHeight: 24
+                                                text: "↓"
+                                                visible: stepRow.index < comboCard.modelData.stepCount - 1
+                                                onClicked: combos.move_step(comboCard.modelData.id, stepRow.index, 1)
+                                            }
 
-                                    Button {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "↓"
-                                        visible: stepRow.index < comboCard.modelData.stepCount - 1
-                                        onClicked: combos.move_step(comboCard.modelData.id, stepRow.index, 1)
-                                    }
-
-                                    IconButton {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        tip: i18n.t("shortcuts_remove") + i18n.retranslate
-                                        onClicked: combos.remove_step(comboCard.modelData.id, stepRow.index)
+                                            IconButton {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                tip: i18n.t("shortcuts_remove") + i18n.retranslate
+                                                onClicked: combos.remove_step(comboCard.modelData.id, stepRow.index)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -155,7 +195,7 @@ Item {
         objectName: "comboPickerOverlay"
         anchors.fill: parent
         visible: combos.pickerOpen
-        color: Qt.rgba(0, 0, 0, 0.45)
+        color: Qt.rgba(0, 0, 0, 0.52)
 
         MouseArea {
             anchors.fill: parent
@@ -166,10 +206,11 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Math.min(360, parent.width - 40)
+            width: Math.min(340, parent.width - 32)
             color: Theme.surfaceRaised
+            border.width: 1
             border.color: Theme.border
-            radius: Theme.radiusMd
+            radius: Theme.radiusLg
 
             MouseArea { anchors.fill: parent }
 
@@ -185,9 +226,8 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: i18n.t("combos_picker_title") + i18n.retranslate
                         color: Theme.text
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.sizeBody
-                        font.weight: Font.Medium
+                        font.family: Theme.displayFamily
+                        font.pixelSize: Theme.sizeTitle
                     }
                     IconButton {
                         anchors.right: parent.right
@@ -213,8 +253,8 @@ Item {
                         required property string category
                         required property int stepIndex
                         width: ListView.view.width
-                        height: 40
-                        radius: Theme.radiusSm
+                        height: 38
+                        radius: Theme.radiusMd
                         color: pickArea.containsMouse ? Theme.surfaceOverlay : "transparent"
 
                         Column {
@@ -227,7 +267,7 @@ Item {
                                 color: Theme.text
                                 elide: Text.ElideRight
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.sizeSmall
+                                font.pixelSize: Theme.sizeBody
                             }
                             Text {
                                 width: parent.width

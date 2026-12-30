@@ -158,10 +158,8 @@ class GeneralSectionTests(AppWindowShellTests):
         self._settle(0.05)
         self.assertFalse(self.general.capturing)
         self.assertEqual(self.general.paletteShortcut, "Ctrl+F13")
-
-        self._click("quitShortcutClear")
-        self.assertEqual(self.general.quitShortcut, "")
-        self.assertTrue(self._find("quitShortcutDisabled").isVisible())
+        # Quit shortcut row was intentionally removed from Settings UI.
+        self.assertIsNone(self._find("quitShortcutCell"))
 
     def test_favorites_buttons_trigger_template_and_media_actions(self):
         self._click("openTemplateButton")

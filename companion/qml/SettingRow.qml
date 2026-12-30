@@ -1,7 +1,7 @@
 import QtQuick
 import "."
 
-// Label (and an optional hint or inline error) on the left, the control on the right.
+// Clean setting row inside a titled Card group, with inset 1px hairline dividers.
 Item {
     id: row
     property string label
@@ -11,19 +11,21 @@ Item {
     default property alias trailing: slot.data
 
     width: parent ? parent.width : 0
-    height: Math.max(50, texts.implicitHeight + 2 * Theme.spaceMd)
+    height: Math.max(44, texts.implicitHeight + 20)
 
     Rectangle {
         visible: row.divider
-        x: Theme.spaceLg; width: parent.width - 2 * Theme.spaceLg; height: 1
-        color: Theme.border
+        x: Theme.spaceLg
+        width: parent.width - 2 * Theme.spaceLg
+        height: 1
+        color: Theme.borderSubtle
     }
     Column {
         id: texts
         anchors.left: parent.left; anchors.leftMargin: Theme.spaceLg
         anchors.right: slot.left; anchors.rightMargin: Theme.spaceLg
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 3
+        spacing: 2
         Text {
             width: parent.width
             text: row.label; color: Theme.text; elide: Text.ElideRight

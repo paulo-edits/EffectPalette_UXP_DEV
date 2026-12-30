@@ -48,6 +48,7 @@ Item {
     }
 
     readonly property color accent: accentColor ? accentColor : metrics.accentFor(accentKind)
+    readonly property bool twoLine: metrics.rowHeight >= 40
 
     height: metrics.rowHeight
     width: ListView.view ? ListView.view.width : 0
@@ -57,11 +58,11 @@ Item {
         anchors.fill: parent
         anchors.leftMargin: Theme.spaceSm
         anchors.rightMargin: Theme.spaceSm
-        anchors.topMargin: 2
-        anchors.bottomMargin: 2
+        anchors.topMargin: 1
+        anchors.bottomMargin: 1
         radius: Theme.radiusMd
         color: hoverArea.containsMouse && !row.selected
-               ? Qt.rgba(row.accent.r, row.accent.g, row.accent.b, 0.10)
+               ? Qt.rgba(row.accent.r, row.accent.g, row.accent.b, 0.08)
                : "transparent"
 
         Behavior on color {
@@ -75,113 +76,181 @@ Item {
             anchors.rightMargin: Theme.spaceMd
             spacing: Theme.spaceMd
 
-            // One line icon per item type, drawn in the item's colour. Drawn in place,
-            // so there is no icon font or image asset to ship.
-            Canvas {
-                id: icon
-                objectName: "rowIcon"
-
-                readonly property var glyphs: ["fx", "audio", "transition", "preset",
-                                               "project", "favorite", "layers", "label"]
-                readonly property string glyph: glyphs.indexOf(row.iconKind) >= 0 ? row.iconKind : "fx"
-
-                width: 18; height: 18
+            // Crisp tinted 22x22 icon tile with real geometric Canvas line icon.
+            Rectangle {
+                id: iconTile
+                width: 22; height: 22
+                radius: Theme.radiusSm
                 anchors.verticalCenter: parent.verticalCenter
-                onGlyphChanged: requestPaint()
+                color: Qt.rgba(row.accent.r, row.accent.g, row.accent.b, row.selected ? 0.22 : 0.12)
 
-                onPaint: {
-                    const ctx = getContext("2d")
-                    ctx.reset()
-                    const colour = "" + row.accent
-                    ctx.strokeStyle = colour
-                    ctx.fillStyle = colour
-                    ctx.lineWidth = 1.6
-                    ctx.lineCap = "round"
-                    ctx.lineJoin = "round"
-                    switch (glyph) {
-                    case "fx":
-                        ctx.font = "italic bold 13px '" + Theme.fontFamily + "'"
-                        ctx.fillText("fx", 2.5, 13.5)
-                        break
-                    case "audio": {
-                        const bars = [5, 10, 14, 8, 12, 6]
-                        for (let i = 0; i < bars.length; ++i) {
-                            const x = 2.5 + i * 2.6
-                            ctx.beginPath(); ctx.moveTo(x, 9 - bars[i] / 2); ctx.lineTo(x, 9 + bars[i] / 2); ctx.stroke()
+                Canvas {
+                    id: icon
+                    objectName: "rowIcon"
+                    anchors.centerIn: parent
+                    width: 14; height: 14
+
+                    readonly property var glyphs: ["fx", "audio", "transition", "preset",
+                                                   "project", "sequence", "image", "favorite",
+                                                   "layers", "label"]
+                    readonly property string glyph: glyphs.indexOf(row.iconKind) >= 0 ? row.iconKind : "fx"
+                    property color tint: row.accent
+
+                    onGlyphChanged: requestPaint()
+                    onTintChanged: requestPaint()
+
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        const col = "" + tint
+                        ctx.strokeStyle = col
+                        ctx.fillStyle = col
+                        ctx.lineWidth = 1.4
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        switch (glyph) {
+                        case "fx":
+                            // 4-point sparkle icon for Video FX
+                            ctx.beginPath()
+                            ctx.moveTo(7, 1.5); ctx.lineTo(8.5, 5.5); ctx.lineTo(12.5, 7)
+                            ctx.lineTo(8.5, 8.5); ctx.lineTo(7, 12.5); ctx.lineTo(5.5, 8.5)
+                            ctx.lineTo(1.5, 7); ctx.lineTo(5.5, 5.5); ctx.closePath()
+                            ctx.stroke()
+                            break
+                        case "audio": {
+                            const bars = [4, 8.5, 11, 6.5, 9]
+                            for (let i = 0; i < bars.length; ++i) {
+                                const x = 2 + i * 2.5
+                                ctx.beginPath(); ctx.moveTo(x, 7 - bars[i] / 2); ctx.lineTo(x, 7 + bars[i] / 2); ctx.stroke()
+                            }
+                            break
                         }
-                        break
-                    }
-                    case "transition":
-                        ctx.strokeRect(1.8, 2.8, 9.5, 8.5)
-                        ctx.strokeRect(6.7, 6.7, 9.5, 8.5)
-                        break
-                    case "preset": {
-                        const knobs = [6, 12, 8]
-                        for (let i = 0; i < 3; ++i) {
-                            const y = 4 + i * 5
-                            ctx.beginPath(); ctx.moveTo(2, y); ctx.lineTo(16, y); ctx.stroke()
-                            ctx.beginPath(); ctx.arc(knobs[i], y, 2.2, 0, Math.PI * 2); ctx.fill()
+                        case "transition":
+                            ctx.strokeRect(1.5, 2.2, 6.8, 6.2)
+                            ctx.strokeRect(5.7, 5.6, 6.8, 6.2)
+                            break
+                        case "preset": {
+                            const knobs = [4.5, 9.5, 6]
+                            for (let i = 0; i < 3; ++i) {
+                                const y = 3 + i * 4
+                                ctx.beginPath(); ctx.moveTo(1.5, y); ctx.lineTo(12.5, y); ctx.stroke()
+                                ctx.beginPath(); ctx.arc(knobs[i], y, 1.6, 0, Math.PI * 2); ctx.fill()
+                            }
+                            break
                         }
-                        break
-                    }
-                    case "project":
-                        ctx.strokeRect(2.5, 3.5, 13, 11)
-                        ctx.beginPath(); ctx.moveTo(5.5, 3.5); ctx.lineTo(5.5, 14.5); ctx.stroke()
-                        ctx.beginPath(); ctx.moveTo(12.5, 3.5); ctx.lineTo(12.5, 14.5); ctx.stroke()
-                        ctx.beginPath(); ctx.moveTo(2.5, 9); ctx.lineTo(5.5, 9); ctx.stroke()
-                        ctx.beginPath(); ctx.moveTo(12.5, 9); ctx.lineTo(15.5, 9); ctx.stroke()
-                        break
-                    case "favorite": {
-                        ctx.beginPath()
-                        for (let i = 0; i < 10; ++i) {
-                            const radius = i % 2 === 0 ? 7.2 : 3.1
-                            const angle = -Math.PI / 2 + i * Math.PI / 5
-                            const x = 9 + radius * Math.cos(angle)
-                            const y = 9.6 + radius * Math.sin(angle)
-                            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                        case "project":
+                            ctx.strokeRect(1.8, 2.6, 10.4, 8.8)
+                            ctx.beginPath(); ctx.moveTo(4.4, 2.6); ctx.lineTo(4.4, 11.4); ctx.stroke()
+                            ctx.beginPath(); ctx.moveTo(9.6, 2.6); ctx.lineTo(9.6, 11.4); ctx.stroke()
+                            ctx.beginPath(); ctx.moveTo(1.8, 7); ctx.lineTo(4.4, 7); ctx.stroke()
+                            ctx.beginPath(); ctx.moveTo(9.6, 7); ctx.lineTo(12.2, 7); ctx.stroke()
+                            break
+                        case "sequence":
+                            // Staggered timeline tracks icon for Premiere Sequences / Nests
+                            ctx.fillRect(1.5, 2.4, 6.2, 2.1)
+                            ctx.fillRect(4.5, 6.0, 8.0, 2.1)
+                            ctx.fillRect(2.2, 9.6, 6.8, 2.1)
+                            break
+                        case "image":
+                            // Crisp photo frame + mountain + sun dot for still images
+                            ctx.strokeRect(1.8, 2.4, 10.4, 9.2)
+                            ctx.beginPath(); ctx.arc(4.8, 5.2, 1.1, 0, Math.PI * 2); ctx.fill()
+                            ctx.beginPath()
+                            ctx.moveTo(2.4, 10.8); ctx.lineTo(5.6, 7.6); ctx.lineTo(7.6, 9.4)
+                            ctx.lineTo(9.6, 6.8); ctx.lineTo(11.8, 10.8)
+                            ctx.stroke()
+                            break
+                        case "favorite": {
+                            ctx.beginPath()
+                            for (let i = 0; i < 10; ++i) {
+                                const radius = i % 2 === 0 ? 5.6 : 2.4
+                                const angle = -Math.PI / 2 + i * Math.PI / 5
+                                const x = 7 + radius * Math.cos(angle)
+                                const y = 7.4 + radius * Math.sin(angle)
+                                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                            }
+                            ctx.closePath(); ctx.stroke()
+                            break
                         }
-                        ctx.closePath(); ctx.stroke()
-                        break
-                    }
-                    case "layers":
-                        ctx.beginPath(); ctx.moveTo(2, 6.5); ctx.lineTo(9, 3); ctx.lineTo(16, 6.5); ctx.lineTo(9, 10); ctx.closePath(); ctx.stroke()
-                        ctx.beginPath(); ctx.moveTo(2, 10); ctx.lineTo(9, 13.5); ctx.lineTo(16, 10); ctx.stroke()
-                        ctx.beginPath(); ctx.moveTo(2, 13.5); ctx.lineTo(9, 17); ctx.lineTo(16, 13.5); ctx.stroke()
-                        break
-                    case "label":
-                        ctx.beginPath(); ctx.arc(9, 9, 5.5, 0, Math.PI * 2); ctx.fill()
-                        break
+                        case "layers":
+                            ctx.beginPath(); ctx.moveTo(1.8, 5); ctx.lineTo(7, 2.2); ctx.lineTo(12.2, 5); ctx.lineTo(7, 7.8); ctx.closePath(); ctx.stroke()
+                            ctx.beginPath(); ctx.moveTo(1.8, 8); ctx.lineTo(7, 10.8); ctx.lineTo(12.2, 8); ctx.stroke()
+                            ctx.beginPath(); ctx.moveTo(1.8, 10.8); ctx.lineTo(7, 13.2); ctx.lineTo(12.2, 10.8); ctx.stroke()
+                            break
+                        case "label":
+                            ctx.beginPath(); ctx.arc(7, 7, 4.2, 0, Math.PI * 2); ctx.fill()
+                            break
+                        }
                     }
                 }
             }
 
-            Column {
+            // Title (Cal Sans) + subtitle (Google Sans Flex)
+            Item {
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(40, parent.width - icon.width - trailingRow.width - Theme.spaceMd * 3)
-                spacing: 1
+                width: Math.max(40, parent.width - iconTile.width - trailingRow.width - Theme.spaceMd * 2)
+                height: parent.height
 
-                Text {
-                    objectName: "rowTitle"
+                Row {
+                    visible: !row.twoLine
+                    anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
-                    textFormat: Text.StyledText
-                    text: row.highlightedTitle(row.title, row.matchRanges, "" + Qt.lighter(row.accent, 1.18))
-                    color: Theme.text
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.sizeBody
-                    font.bold: !(row.matchRanges && row.matchRanges.length > 0)
-                    font.weight: (row.matchRanges && row.matchRanges.length > 0) ? Font.Medium : Font.Bold
-                    elide: Text.ElideRight
+                    spacing: Theme.spaceSm + 2
+
+                    Text {
+                        id: inlineTitle
+                        objectName: row.twoLine ? "" : "rowTitle"
+                        width: Math.min(implicitWidth, parent.width)
+                        textFormat: Text.StyledText
+                        text: row.highlightedTitle(row.title, row.matchRanges, "" + Qt.lighter(row.accent, 1.15))
+                        color: row.selected ? Theme.text : "#DDE1E8"
+                        font.family: Theme.displayFamily
+                        font.pixelSize: Theme.sizeBody + 1
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        objectName: row.twoLine ? "" : "rowSubtitle"
+                        anchors.baseline: inlineTitle.baseline
+                        width: Math.max(0, parent.width - inlineTitle.width - parent.spacing)
+                        visible: width > 32
+                        text: row.selected && row.iconKind === "transition"
+                              ? (row.subtitle.length > 0 ? row.subtitle + " · " : "") + i18n.t("transition_modifiers_hint") + i18n.retranslate
+                              : row.subtitle
+                        color: row.selected ? Theme.textMuted : Theme.textFaint
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.sizeCaption
+                        elide: Text.ElideRight
+                    }
                 }
-                Text {
-                    objectName: "rowSubtitle"
+
+                Column {
+                    visible: row.twoLine
+                    anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
-                    text: row.selected && row.iconKind === "transition"
-                          ? (row.subtitle.length > 0 ? row.subtitle + " · " : "") + i18n.t("transition_modifiers_hint") + i18n.retranslate
-                          : row.subtitle
-                    color: row.selected ? Theme.textMuted : Theme.textFaint
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.sizeCaption
-                    elide: Text.ElideRight
+                    spacing: 1
+
+                    Text {
+                        objectName: row.twoLine ? "rowTitle" : ""
+                        width: parent.width
+                        textFormat: Text.StyledText
+                        text: row.highlightedTitle(row.title, row.matchRanges, "" + Qt.lighter(row.accent, 1.15))
+                        color: row.selected ? Theme.text : "#DDE1E8"
+                        font.family: Theme.displayFamily
+                        font.pixelSize: Theme.sizeBody + 1
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        objectName: row.twoLine ? "rowSubtitle" : ""
+                        width: parent.width
+                        visible: text.length > 0
+                        text: row.selected && row.iconKind === "transition"
+                              ? (row.subtitle.length > 0 ? row.subtitle + " · " : "") + i18n.t("transition_modifiers_hint") + i18n.retranslate
+                              : row.subtitle
+                        color: row.selected ? Theme.textMuted : Theme.textFaint
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.sizeCaption
+                        elide: Text.ElideRight
+                    }
                 }
             }
 
@@ -198,15 +267,15 @@ Item {
                     width: visible ? shortcutLabel.implicitWidth + 10 : 0
                     height: 18
                     radius: Theme.radiusSm
-                    color: Theme.surfaceOverlay
+                    color: row.selected ? Qt.rgba(0, 0, 0, 0.25) : Theme.surfaceRaised
                     border.width: 1
-                    border.color: Theme.border
+                    border.color: row.selected ? Qt.rgba(1, 1, 1, 0.14) : Theme.border
 
                     Text {
                         id: shortcutLabel
                         anchors.centerIn: parent
                         text: row.shortcutHint
-                        color: Theme.textMuted
+                        color: row.selected ? Theme.text : Theme.textMuted
                         font.family: Theme.fontFamily
                         font.pixelSize: 10
                         font.weight: Font.Medium
@@ -218,8 +287,8 @@ Item {
                     objectName: "pinButton"
                     anchors.verticalCenter: parent.verticalCenter
                     visible: row.isPinned || hoverArea.containsMouse || pinArea.containsMouse
-                    width: visible ? 22 : 0
-                    height: 22
+                    width: visible ? 20 : 0
+                    height: 20
                     radius: Theme.radiusSm
                     color: pinArea.containsMouse ? Theme.surfaceOverlay : "transparent"
 
@@ -234,7 +303,7 @@ Item {
                             const col = row.isPinned ? ("" + row.accent) : ("" + Theme.textFaint)
                             c.strokeStyle = col
                             c.fillStyle = col
-                            c.lineWidth = 1.4
+                            c.lineWidth = 1.3
                             c.lineCap = "round"
                             c.lineJoin = "round"
                             c.beginPath()
@@ -256,25 +325,6 @@ Item {
                             mouse.accepted = true
                             row.pinToggled()
                         }
-                    }
-                }
-
-                Rectangle {
-                    id: badge
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: badgeLabel.implicitWidth + Theme.spaceMd
-                    height: 18
-                    radius: Theme.radiusSm
-                    color: Qt.rgba(row.accent.r, row.accent.g, row.accent.b, 0.22)
-
-                    Text {
-                        id: badgeLabel
-                        anchors.centerIn: parent
-                        text: row.typeLabel
-                        color: row.accent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.sizeCaption
-                        font.bold: true
                     }
                 }
             }

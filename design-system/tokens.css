@@ -1,0 +1,96 @@
+/* FX.palette Studio Design System — Drop-in CSS Variables
+ * Bundle CalSans-Regular.ttf + GoogleSansFlex-Regular/Medium.ttf (or load via Google Fonts).
+ */
+
+:root {
+  /* Surfaces */
+  --fx-surface: #101114;
+  --fx-surface-raised: #15161a;
+  --fx-surface-overlay: #1d1f26;
+
+  /* Borders */
+  --fx-border: #262831;
+  --fx-border-subtle: #1d1f26;
+
+  /* Text */
+  --fx-text: #f2f4f7;
+  --fx-text-secondary: #dde1e8;
+  --fx-text-muted: #8e94a0;
+  --fx-text-faint: #5e6470;
+  --fx-text-on-accent: #0b0c0f;
+
+  /* Semantic */
+  --fx-accent: #38bdf8;
+  --fx-success: #34d399;
+  --fx-warning: #fbbf24;
+  --fx-danger: #f87171;
+  --fx-offline: #717784;
+
+  /* Category / Media Accents */
+  --fx-cat-neutral: #e4e6ec;
+  --fx-cat-video: #38bdf8;
+  --fx-cat-audio: #34d399;
+  --fx-cat-transition: #fb923c;
+  --fx-cat-preset: #fbbf24;
+  --fx-cat-project-video: #60a5fa;
+  --fx-cat-project-sequence: #4ade80;
+  --fx-cat-project-audio: #2dd4bf;
+  --fx-cat-project-image: #c084fc;
+  --fx-cat-project-motion: #f59e0b;
+  --fx-cat-new: #2dd4bf;
+  --fx-cat-favorite: #f472b6;
+
+  /* Typography (Zero monospace) */
+  --fx-font-display: "Cal Sans", system-ui, sans-serif;
+  --fx-font-body: "Google Sans Flex", system-ui, sans-serif;
+
+  --fx-size-caption: 11px;
+  --fx-size-small: 11px;
+  --fx-size-body: 12px;
+  --fx-size-title: 14px;
+  --fx-size-input: 15px;
+  --fx-size-display: 18px;
+
+  /* Spacing */
+  --fx-space-xs: 4px;
+  --fx-space-sm: 6px;
+  --fx-space-md: 10px;
+  --fx-space-lg: 14px;
+  --fx-space-xl: 20px;
+
+  /* Tight Crisp Radii */
+  --fx-radius-sm: 4px;
+  --fx-radius-md: 5px;
+  --fx-radius-lg: 8px;
+
+  /* Layout */
+  --fx-settings-max-width: 680px;
+
+  /* Motion (Short fluid) */
+  --fx-dur-fast: 90ms;
+  --fx-dur-base: 130ms;
+  --fx-dur-slow: 190ms;
+  --fx-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Elevation */
+  --fx-shadow-shell: 0 18px 42px rgba(0, 0, 0, 0.65);
+}
+
+/* Example selection highlight pattern (set --row-accent per item) */
+.fx-row-selected {
+  position: relative;
+  border-radius: var(--fx-radius-md);
+  background: color-mix(in srgb, var(--row-accent, var(--fx-accent)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--row-accent, var(--fx-accent)) 42%, transparent);
+}
+
+.fx-row-selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2.5px;
+  border-radius: 1px;
+  background: var(--row-accent, var(--fx-accent));
+}

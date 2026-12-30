@@ -25,10 +25,22 @@ async function describeProjectItem(item) {
 async function describeTrackItem(item, audioMediaTypes) {
   const projectItem = typeof item.getProjectItem === "function" ? await item.getProjectItem() : null;
   const mediaType = typeof item.getMediaType === "function" ? guidToString(await item.getMediaType()) : null;
+  let durationSeconds = null;
+  if (typeof item.getDuration === "function") {
+    try {
+      const duration = await item.getDuration();
+      if (duration && typeof duration.seconds === "number" && Number.isFinite(duration.seconds)) {
+        durationSeconds = duration.seconds;
+      }
+    } catch (_error) {
+      durationSeconds = null;
+    }
+  }
   return {
     name: typeof item.getName === "function" ? await item.getName() : null,
     type: typeof item.getType === "function" ? await item.getType() : null,
     trackIndex: typeof item.getTrackIndex === "function" ? await item.getTrackIndex() : null,
+    durationSeconds,
     mediaType,
     // Same classification every apply-effect/transition handler already does (compare against the
     // sequence's own audio-track media types) - just exposed here as a read instead of a side effect.
@@ -2056,6 +2068,193 @@ async function findAvailableAudioTrackAtTicks(sequence, startIndex, ticks) {
   return { index: count > 0 ? count - 1 : startIndex, hadAvailableTrack: false };
 }
 
+async function findAvailableAudioTrackInRange(sequence, startIndex, startTicks, endTicks) {
+  const count = await sequence.getAudioTrackCount();
+  for (let index = startIndex; index < count; index += 1) {
+    if (!(await trackHasClipInRange(await sequence.getAudioTrack(index), startTicks, endTicks))) return { index, hadAvailableTrack: true };
+  }
+  return { index: count > 0 ? count - 1 : startIndex, hadAvailableTrack: false };
+}
+
+const TICKS_PER_SECOND = 254016000000n;
+const DEFAULT_GENERIC_DURATION_TICKS = 5n * TICKS_PER_SECOND;
+
+function tickTimeToBigInt(tickTime) {
+  if (!tickTime) return null;
+  if (tickTime.ticks !== undefined && tickTime.ticks !== null) {
+    try { return BigInt(tickTime.ticks); } catch (error) { /* fall through */ }
+  }
+  if (typeof tickTime.seconds === "number" && Number.isFinite(tickTime.seconds)) {
+    return BigInt(Math.round(tickTime.seconds * Number(TICKS_PER_SECOND)));
+  }
+  return null;
+}
+
+async function getSequenceDurationTicks(project, projectItem) {
+  if (!project || !projectItem || typeof project.getSequences !== "function") return null;
+  try {
+    const sequences = await project.getSequences();
+    const itemName = String(projectItem.name || "");
+    const itemId = typeof projectItem.getId === "function" ? String(await projectItem.getId()) : "";
+    let matchedSeq = null;
+    for (const seq of Array.isArray(sequences) ? sequences : []) {
+      if (!seq) continue;
+      if (itemId && typeof seq.getProjectItem === "function") {
+        try {
+          const seqProjItem = await seq.getProjectItem();
+          if (seqProjItem && typeof seqProjItem.getId === "function" && String(await seqProjItem.getId()) === itemId) {
+            matchedSeq = seq;
+            break;
+          }
+        } catch (error) { /* ignore */ }
+      }
+      if (!matchedSeq && itemName && String(seq.name || "") === itemName) {
+        matchedSeq = seq;
+      }
+    }
+    if (!matchedSeq) return null;
+    if (typeof matchedSeq.getEndTime === "function") {
+      const endTicks = tickTimeToBigInt(await matchedSeq.getEndTime());
+      if (endTicks !== null && endTicks > 0n) return endTicks;
+    }
+    // Fallback: max end time across the sequence's video and audio tracks.
+    let maxEnd = 0n;
+    const vCount = await matchedSeq.getVideoTrackCount();
+    for (let i = 0; i < vCount; i += 1) {
+      const items = await (await matchedSeq.getVideoTrack(i)).getTrackItems(premiere.Constants.TrackItemType.CLIP, false);
+      for (const item of items) {
+        const end = tickTimeToBigInt(await item.getEndTime());
+        if (end !== null && end > maxEnd) maxEnd = end;
+      }
+    }
+    const aCount = await matchedSeq.getAudioTrackCount();
+    for (let i = 0; i < aCount; i += 1) {
+      const items = await (await matchedSeq.getAudioTrack(i)).getTrackItems(premiere.Constants.TrackItemType.CLIP, false);
+      for (const item of items) {
+        const end = tickTimeToBigInt(await item.getEndTime());
+        if (end !== null && end > maxEnd) maxEnd = end;
+      }
+    }
+    return maxEnd > 0n ? maxEnd : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function getProjectItemDurationTicks(project, projectItem, mediaType) {
+  if (!projectItem) return null;
+  let clipItem = null;
+  try { clipItem = premiere.ClipProjectItem.cast(projectItem); } catch (error) { clipItem = null; }
+  const target = clipItem || projectItem;
+
+  const mediaTypes = [];
+  if (mediaType !== undefined && mediaType !== null) mediaTypes.push(mediaType);
+  const anyType = premiere.Constants && premiere.Constants.MediaType ? premiere.Constants.MediaType.ANY : null;
+  if (anyType !== null && !mediaTypes.includes(anyType)) mediaTypes.push(anyType);
+
+  // 1. Marked In/Out points if both getters exist and return a valid positive span.
+  let inPointTicks = 0n;
+  if (typeof target.getInPoint === "function") {
+    for (const mt of mediaTypes) {
+      try {
+        const inTicks = tickTimeToBigInt(await target.getInPoint(mt));
+        if (inTicks !== null && inTicks >= 0n) { inPointTicks = inTicks; break; }
+      } catch (error) { /* try next */ }
+    }
+  }
+  if (typeof target.getInPoint === "function" && typeof target.getOutPoint === "function") {
+    for (const mt of mediaTypes) {
+      try {
+        const inTicks = tickTimeToBigInt(await target.getInPoint(mt));
+        const outTicks = tickTimeToBigInt(await target.getOutPoint(mt));
+        if (inTicks !== null && outTicks !== null && outTicks > inTicks) {
+          return outTicks - inTicks;
+        }
+      } catch (error) { /* try next */ }
+    }
+  }
+
+  // 2. Source media duration via ClipProjectItem.getMedia().getDuration().
+  if (typeof target.getMedia === "function") {
+    try {
+      const media = await target.getMedia();
+      if (media && typeof media.getDuration === "function") {
+        const rawDuration = await media.getDuration();
+        const durTicks = tickTimeToBigInt(rawDuration);
+        if (durTicks !== null && durTicks > 0n) {
+          return durTicks > inPointTicks ? durTicks - inPointTicks : durTicks;
+        }
+      }
+    } catch (error) { /* try next */ }
+  }
+
+  // 3. Direct getDuration() if exposed on this item type.
+  if (typeof target.getDuration === "function") {
+    try {
+      const durTicks = tickTimeToBigInt(await target.getDuration());
+      if (durTicks !== null && durTicks > 0n) {
+        return durTicks > inPointTicks ? durTicks - inPointTicks : durTicks;
+      }
+    } catch (error) { /* try next */ }
+  }
+
+  // 4. Nested Sequence project item.
+  let isSeq = false;
+  if (typeof target.isSequence === "function") {
+    try { isSeq = Boolean(await target.isSequence()); } catch (error) { isSeq = false; }
+  }
+  if (isSeq) {
+    const seqDur = await getSequenceDurationTicks(project, projectItem);
+    if (seqDur !== null && seqDur > 0n) {
+      return seqDur > inPointTicks ? seqDur - inPointTicks : seqDur;
+    }
+  }
+
+  return null;
+}
+
+async function resolveAvailableTracksForInsertion(
+  project,
+  sequence,
+  startVideoIndex,
+  startAudioIndex,
+  insertionTicks,
+  span,
+  projectItem,
+  fallbackVideoDurationTicks,
+  fallbackAudioDurationTicks
+) {
+  const mediaTypeEnum = premiere.Constants && premiere.Constants.MediaType ? premiere.Constants.MediaType : null;
+  const videoDurationTicks = await getProjectItemDurationTicks(project, projectItem, mediaTypeEnum ? mediaTypeEnum.VIDEO : null);
+  const audioDurationTicks = await getProjectItemDurationTicks(project, projectItem, mediaTypeEnum ? mediaTypeEnum.AUDIO : null);
+  const effectiveVideoDuration = videoDurationTicks !== null ? videoDurationTicks : (fallbackVideoDurationTicks || null);
+  const effectiveAudioDuration = audioDurationTicks !== null ? audioDurationTicks : (fallbackAudioDurationTicks || null);
+
+  // Even when a span trim will shrink the clip afterward (e.g. a 1s selected clip with a 5s
+  // Adjustment Layer), createOverwriteItemAction first places the item at its full source
+  // duration before createSetEndAction trims it — so the track must be clear for whichever
+  // extends further: the target span OR the source item's full duration.
+  let requiredVideoEndTicks = span ? span.endTicks : null;
+  if (effectiveVideoDuration !== null && effectiveVideoDuration > 0n) {
+    const sourceVideoEnd = insertionTicks + effectiveVideoDuration;
+    if (requiredVideoEndTicks === null || sourceVideoEnd > requiredVideoEndTicks) {
+      requiredVideoEndTicks = sourceVideoEnd;
+    }
+  }
+  const requiredAudioEndTicks = effectiveAudioDuration !== null && effectiveAudioDuration > 0n
+    ? insertionTicks + effectiveAudioDuration
+    : null;
+
+  const videoTrackResult = requiredVideoEndTicks !== null && requiredVideoEndTicks > insertionTicks
+    ? await findAvailableVideoTrackInRange(sequence, startVideoIndex, insertionTicks, requiredVideoEndTicks)
+    : await findAvailableVideoTrackAtTicks(sequence, startVideoIndex, insertionTicks);
+  const audioTrackResult = requiredAudioEndTicks !== null && requiredAudioEndTicks > insertionTicks
+    ? await findAvailableAudioTrackInRange(sequence, startAudioIndex, insertionTicks, requiredAudioEndTicks)
+    : await findAvailableAudioTrackAtTicks(sequence, startAudioIndex, insertionTicks);
+
+  return { videoTrackResult, audioTrackResult };
+}
+
 // Mirrors _resolveInsertionTracks: the track of the first selected item of each kind, or 0 if
 // nothing of that kind is selected.
 async function resolveInsertionTracks(sequence) {
@@ -2129,15 +2328,66 @@ async function checkTrackAvailability(action) {
   if (!sequence) throw new Error("Open a sequence before checking Timeline tracks.");
 
   const genericKey = typeof action.payload.genericKey === "string" ? action.payload.genericKey.trim() : "";
+  const treePath = typeof action.payload.treePath === "string" ? action.payload.treePath.trim() : "";
+  const favoriteName = typeof action.payload.favoriteName === "string" ? action.payload.favoriteName.trim() : "";
   // Only a known generic item's fixed template tells us for sure which media kind(s) it needs -
   // a favorite or Project-panel item is arbitrary media, so both kinds are assumed needed for
   // those rather than guessing from e.g. a file extension.
   const mediaKinds = GENERIC_ITEM_MEDIA_KINDS[genericKey] || { video: true, audio: true };
 
+  let projectItem = null;
+  let shouldSpanSelection = false;
+  let fallbackVideoDurationTicks = null;
+  let fallbackAudioDurationTicks = null;
+  if (genericKey && GENERIC_ITEM_TEMPLATES[genericKey]) {
+    const config = GENERIC_ITEM_TEMPLATES[genericKey];
+    shouldSpanSelection = projectItemShouldSpanSelection(config.displayLabel);
+    fallbackVideoDurationTicks = DEFAULT_GENERIC_DURATION_TICKS;
+    try {
+      const frameSize = await sequence.getFrameSize();
+      const width = Number(frameSize.width) || 0;
+      const height = Number(frameSize.height) || 0;
+      if (width > 0 && height > 0) {
+        const expectedName = expectedGenericItemName(config.displayLabel, width, height);
+        const rootItem = await project.getRootItem();
+        projectItem = await findFirstProjectItemRecursive(rootItem, (item) => (item.name || "") === expectedName);
+      }
+    } catch (error) {
+      projectItem = null;
+    }
+  } else if (treePath) {
+    try {
+      projectItem = await findProjectItemByTreePath(project, treePath);
+      shouldSpanSelection = projectItem ? projectItemShouldSpanSelection(projectItem.name) : false;
+    } catch (error) {
+      projectItem = null;
+    }
+  } else if (favoriteName) {
+    shouldSpanSelection = projectItemShouldSpanSelection(favoriteName);
+    fallbackVideoDurationTicks = DEFAULT_GENERIC_DURATION_TICKS;
+    fallbackAudioDurationTicks = DEFAULT_GENERIC_DURATION_TICKS;
+    try {
+      const rootItem = await project.getRootItem();
+      projectItem = await findFirstProjectItemRecursive(rootItem, (item) => (item.name || "") === favoriteName);
+    } catch (error) {
+      projectItem = null;
+    }
+  }
+
   const resolvedTracks = await resolveInsertionTracks(sequence);
-  const insertionTicks = BigInt((await sequence.getPlayerPosition()).ticks);
-  const videoTrackResult = await findAvailableVideoTrackAtTicks(sequence, resolvedTracks.videoTrackIndex, insertionTicks);
-  const audioTrackResult = await findAvailableAudioTrackAtTicks(sequence, resolvedTracks.audioTrackIndex, insertionTicks);
+  const span = shouldSpanSelection ? await selectionVideoSpan(sequence) : null;
+  const insertionTicks = span ? span.startTicks : BigInt((await sequence.getPlayerPosition()).ticks);
+  const { videoTrackResult, audioTrackResult } = await resolveAvailableTracksForInsertion(
+    project,
+    sequence,
+    resolvedTracks.videoTrackIndex,
+    resolvedTracks.audioTrackIndex,
+    insertionTicks,
+    span,
+    projectItem,
+    fallbackVideoDurationTicks,
+    fallbackAudioDurationTicks
+  );
 
   return {
     needsVideo: mediaKinds.video,
@@ -2209,7 +2459,7 @@ async function snapshotRootItems(action) {
 }
 
 async function insertSelectedProjectItem(action) {
-  const editMode = action.payload.editMode === "OVERWRITE" ? "OVERWRITE" : "INSERT";
+  const editMode = action.payload.editMode === "INSERT" ? "INSERT" : "OVERWRITE";
   const treePath = typeof action.payload.treePath === "string" ? action.payload.treePath.trim() : "";
   // Explicit track indices (the diagnostics panel's own numeric inputs) are honored as before;
   // omitting them (the companion's own payload) triggers the same selection-based auto-targeting
@@ -2314,10 +2564,17 @@ async function insertSelectedProjectItem(action) {
   let insertionTicks = span ? span.startTicks : BigInt((await sequence.getPlayerPosition()).ticks);
   const insertionTime = premiere.TickTime.createWithTicks(insertionTicks.toString());
 
-  const videoTrackResult = span
-    ? await findAvailableVideoTrackInRange(sequence, videoTrackIndex, span.startTicks, span.endTicks)
-    : await findAvailableVideoTrackAtTicks(sequence, videoTrackIndex, insertionTicks);
-  const audioTrackResult = await findAvailableAudioTrackAtTicks(sequence, audioTrackIndex, insertionTicks);
+  const { videoTrackResult, audioTrackResult } = await resolveAvailableTracksForInsertion(
+    project,
+    sequence,
+    videoTrackIndex,
+    audioTrackIndex,
+    insertionTicks,
+    span,
+    projectItem,
+    genericKey ? DEFAULT_GENERIC_DURATION_TICKS : null,
+    null
+  );
   videoTrackIndex = videoTrackResult.index;
   audioTrackIndex = audioTrackResult.index;
 

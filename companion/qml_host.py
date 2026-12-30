@@ -18,13 +18,15 @@ QML_DIR = Path(__file__).resolve().parent / "qml"
 
 class QmlPaletteHost(QtCore.QObject):
     def __init__(self, view_model, apply_controller, translate, *,
-                 category_label=None, animations_enabled: bool = True, parent=None):
+                 category_label=None, animations_enabled: bool = True,
+                 ui_density: str = "compact", parent=None):
         super().__init__(parent)
         self._view_model = view_model
         self._apply_controller = apply_controller
         self._translate = translate
         self._category_label = category_label or (lambda key: key)
         self._animations_enabled = animations_enabled
+        self._ui_density = ui_density
         self._translator: _Translator | None = None
         self.warnings: list[str] = []
         self.engine: QtQml.QQmlApplicationEngine | None = None
@@ -50,7 +52,11 @@ class QmlPaletteHost(QtCore.QObject):
         context.setContextProperty("applyState", self._apply_controller)
         self._translator = _Translator(self._translate, self._category_label, self)
         context.setContextProperty("i18n", self._translator)
-        self._metrics = PaletteMetrics(animations_enabled=self._animations_enabled, parent=self)
+        self._metrics = PaletteMetrics(
+            animations_enabled=self._animations_enabled,
+            ui_density=self._ui_density,
+            parent=self,
+        )
         context.setContextProperty("metrics", self._metrics)
 
         self.engine.load(QtCore.QUrl.fromLocalFile(str(QML_DIR / "Palette.qml")))
@@ -65,6 +71,11 @@ class QmlPaletteHost(QtCore.QObject):
     def set_animations_enabled(self, enabled: bool) -> None:
         """Both windows share metrics, so one call switches every animation."""
         self._metrics.set_animations_enabled(enabled)
+
+    def set_ui_density(self, density: str) -> None:
+        """Live switch between ultra / compact / comfortable geometry."""
+        self._ui_density = density
+        self._metrics.set_ui_density(density)
 
     def load_app_window(self, context: dict | None = None):
         """Load AppWindow.qml into the palette's engine: one engine, one Theme, one i18n.
@@ -147,33 +158,65 @@ class PaletteMetrics(QtCore.QObject):
     Keeps the window size and animation timing defined in exactly one place.
     """
 
-    def __init__(self, *, animations_enabled: bool, parent=None):
+    densityChanged = QtCore.Signal()
+    animationsEnabledChanged = QtCore.Signal()
+
+    def __init__(self, *, animations_enabled: bool, ui_density: str = "compact", parent=None):
         super().__init__(parent)
         import app  # imported lazily: app.py imports this module
 
+        self._open_animation_ms = app.OPEN_ANIMATION_MS
+        self._animations_enabled = animations_enabled
+        self._ui_density = "compact"
         self._window_width = app.FIXED_SEARCH_WINDOW_WIDTH
         self._results_height = app.RESULTS_EXPANDED_HEIGHT
         self._row_height = PaletteLayoutMetrics().row_height
-        self._open_animation_ms = app.OPEN_ANIMATION_MS
-        self._animations_enabled = animations_enabled
+        self._search_height = 40
+        self._category_height = 24
+        self._apply_density(ui_density)
 
-    @QtCore.Property(int, constant=True)
+    def _apply_density(self, density: str) -> None:
+        import app
+        presets = getattr(app, "UI_DENSITY_PRESETS", {})
+        key = str(density or "compact").strip().lower()
+        if key not in presets:
+            key = "compact"
+        preset = presets.get(key)
+        self._ui_density = key
+        if preset:
+            self._window_width = int(preset["windowWidth"])
+            self._results_height = int(preset["resultsHeight"])
+            self._row_height = int(preset["rowHeight"])
+            self._search_height = int(preset["searchHeight"])
+            self._category_height = int(preset["categoryHeight"])
+
+    @QtCore.Property(str, notify=densityChanged)
+    def uiDensity(self) -> str:
+        return self._ui_density
+
+    @QtCore.Property(int, notify=densityChanged)
     def windowWidth(self) -> int:
         return self._window_width
 
-    @QtCore.Property(int, constant=True)
+    @QtCore.Property(int, notify=densityChanged)
     def resultsHeight(self) -> int:
         return self._results_height
 
-    @QtCore.Property(int, constant=True)
+    @QtCore.Property(int, notify=densityChanged)
     def rowHeight(self) -> int:
         return self._row_height
+
+    @QtCore.Property(int, notify=densityChanged)
+    def searchHeight(self) -> int:
+        return self._search_height
+
+    @QtCore.Property(int, notify=densityChanged)
+    def categoryHeight(self) -> int:
+        return self._category_height
 
     @QtCore.Property(int, constant=True)
     def openAnimationMs(self) -> int:
         return self._open_animation_ms
-
-    animationsEnabledChanged = QtCore.Signal()
 
     @QtCore.Property(bool, notify=animationsEnabledChanged)
     def animationsEnabled(self) -> bool:
@@ -183,6 +226,13 @@ class PaletteMetrics(QtCore.QObject):
         if bool(enabled) != self._animations_enabled:
             self._animations_enabled = bool(enabled)
             self.animationsEnabledChanged.emit()
+
+    def set_ui_density(self, density: str) -> None:
+        prev = (self._ui_density, self._window_width, self._results_height, self._row_height)
+        self._apply_density(density)
+        curr = (self._ui_density, self._window_width, self._results_height, self._row_height)
+        if curr != prev:
+            self.densityChanged.emit()
 
     @QtCore.Slot(str, result=str)
     def accentFor(self, kind: str) -> str:

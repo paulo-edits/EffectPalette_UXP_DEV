@@ -169,6 +169,7 @@ FONTS_DIR = ASSETS_DIR / "fonts"
 DATA_DIR = UXP_EFFECTS_FILE.parent
 GOOGLE_SANS_FLEX_REGULAR = FONTS_DIR / "GoogleSansFlex-Regular.ttf"
 GOOGLE_SANS_FLEX_MEDIUM = FONTS_DIR / "GoogleSansFlex-Medium.ttf"
+CAL_SANS_REGULAR = FONTS_DIR / "CalSans-Regular.ttf"
 # One mark for the taskbar, Alt-Tab, every window and the tray (Qt and pystray; the .ico is used
 # by the installer and PyInstaller spec).
 APP_ICON_PNG = ASSETS_DIR / "fx_palette.png"
@@ -180,7 +181,7 @@ SUPPORTED_LANGUAGES = ("en", "pt")
 DEFAULT_NEST_BIN = "Nested Clips"
 DEFAULT_NEST_PREFIX = "FXN-"
 DEFAULT_PALETTE_SHORTCUT = "Ctrl+Space"
-DEFAULT_QUIT_SHORTCUT = "Ctrl+Q"
+DEFAULT_QUIT_SHORTCUT = ""
 PRFSET_RELOAD_COALESCE_MS = 1200
 DEFAULT_APP_PREFERENCES = {
     "animations": True,
@@ -262,6 +263,28 @@ def save_app_preferences(
         raw["nativePresetApply"] = bool(native_preset_apply)
     data["app"] = raw
     _save_settings_data(data)
+
+
+def load_ui_density() -> str:
+    raw = _load_settings_data().get("app", {})
+    if not isinstance(raw, dict):
+        return DEFAULT_UI_DENSITY
+    value = str(raw.get("uiDensity") or DEFAULT_UI_DENSITY).strip().lower()
+    return value if value in UI_DENSITY_PRESETS else DEFAULT_UI_DENSITY
+
+
+def save_ui_density(density: str) -> str:
+    clean = str(density or DEFAULT_UI_DENSITY).strip().lower()
+    if clean not in UI_DENSITY_PRESETS:
+        clean = DEFAULT_UI_DENSITY
+    data = _load_settings_data()
+    raw = data.get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    raw["uiDensity"] = clean
+    data["app"] = raw
+    _save_settings_data(data)
+    return clean
 
 
 def load_core_shortcuts() -> dict[str, str]:
@@ -513,6 +536,17 @@ STRINGS: dict[str, dict[str, str]] = {
     "settings_animations": {"en": "Interface animations", "pt": "Animações da interface"},
     "settings_animations_hint": {"en": "Slides, fades and the moving selection",
                                  "pt": "Deslizes, esmaecimentos e a seleção que se move"},
+    "settings_ui_density": {"en": "Palette size / density", "pt": "Tamanho / densidade da paleta"},
+    "settings_ui_density_hint": {"en": "Switch live between ultra-compact, compact and comfortable",
+                                 "pt": "Troca ao vivo entre ultra-compacto, compacto e confortável"},
+    "ui_density_ultra": {"en": "Ultra-compact (456px)", "pt": "Ultra-compacto (456px)"},
+    "ui_density_compact": {"en": "Compact (520px)", "pt": "Compacto (520px)"},
+    "ui_density_comfortable": {"en": "Comfortable (600px)", "pt": "Confortável (600px)"},
+    "settings_group_interface": {"en": "Interface", "pt": "Interface"},
+    "settings_group_shortcuts": {"en": "Global shortcuts", "pt": "Atalhos globais"},
+    "settings_group_favorites": {"en": "Favorites", "pt": "Favoritos"},
+    "settings_group_premiere": {"en": "Premiere & Nest", "pt": "Premiere & Nest"},
+    "settings_group_backup": {"en": "Backup", "pt": "Backup"},
     "settings_native_preset_apply": {"en": "Apply presets natively (exact curves & plugins)",
                                      "pt": "Aplicar presets nativamente (curvas e plugins exatos)"},
     "settings_native_preset_apply_hint": {"en": "Uses Premiere's Paste Attributes for exact Bezier curves and third-party plugins",
@@ -760,17 +794,17 @@ STRINGS: dict[str, dict[str, str]] = {
     "timeline_action_set_opacity": {"en": "Set Opacity to {value}%", "pt": "Definir Opacidade para {value}%"},
     "timeline_action_set_scale": {"en": "Set Scale to {value}%", "pt": "Definir Escala para {value}%"},
     "timeline_action_set_rotation": {"en": "Set Rotation to {value}°", "pt": "Definir Rotação para {value}°"},
-    # Phase C: Nest config, Export/Import, Combos, .kys Assistant
-    "section_combos": {"en": "Combos", "pt": "Combos"},
-    "section_combos_desc": {"en": "Chain multiple actions into a single command or shortcut.",
-                            "pt": "Encadeie várias ações em um único comando ou atalho."},
-    "type_combo": {"en": "Combo", "pt": "Combo"},
-    "combos_add": {"en": "New combo", "pt": "Novo combo"},
-    "combos_empty": {"en": "No combos yet. Create one to chain effects, presets, or labels.",
-                     "pt": "Nenhum combo ainda. Crie um para encadear efeitos, presets ou labels."},
-    "combos_default_name": {"en": "New Combo", "pt": "Novo Combo"},
+    # Phase C: Nest config, Export/Import, Macros (Combos), .kys Assistant
+    "section_combos": {"en": "Macros", "pt": "Macros"},
+    "section_combos_desc": {"en": "Chain multiple actions into a single command.",
+                            "pt": "Encadeie ações em um único comando."},
+    "type_combo": {"en": "Macro", "pt": "Macro"},
+    "combos_add": {"en": "New macro", "pt": "Novo macro"},
+    "combos_empty": {"en": "No macros yet.",
+                     "pt": "Nenhum macro ainda."},
+    "combos_default_name": {"en": "New Macro", "pt": "Novo Macro"},
     "combos_add_step": {"en": "Add step", "pt": "Adicionar passo"},
-    "combos_picker_title": {"en": "Choose a step to add", "pt": "Escolher um passo para adicionar"},
+    "combos_picker_title": {"en": "Add step", "pt": "Adicionar passo"},
     "combos_step_count": {"en": "{count} step(s)", "pt": "{count} passo(s)"},
     "settings_nest_bin": {"en": "Nest destination bin", "pt": "Pasta destino do Nest"},
     "settings_nest_bin_hint": {"en": "Project bin where new nests are filed",
@@ -839,7 +873,7 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
-APP_VERSION = "0.57.0"  # kept equal to manifest.json by test_app.AppVersionTests
+APP_VERSION = "0.58.0"  # kept equal to manifest.json by test_app.AppVersionTests
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -859,10 +893,34 @@ VK_SPACE = 0x20
 VK_Q = 0x51
 RESULT_LIMIT = 150
 RELOAD_COALESCE_MS = 80
-RESULTS_EXPANDED_HEIGHT = 394
-OPEN_ANIMATION_MS = 140
-CLOSE_ANIMATION_MS = 110
-FIXED_SEARCH_WINDOW_WIDTH = 760
+RESULTS_EXPANDED_HEIGHT = 252
+OPEN_ANIMATION_MS = 130
+CLOSE_ANIMATION_MS = 100
+FIXED_SEARCH_WINDOW_WIDTH = 520
+DEFAULT_UI_DENSITY = "compact"
+UI_DENSITY_PRESETS = {
+    "ultra": {
+        "windowWidth": 456,
+        "resultsHeight": 218,
+        "rowHeight": 30,
+        "searchHeight": 36,
+        "categoryHeight": 24,
+    },
+    "compact": {
+        "windowWidth": FIXED_SEARCH_WINDOW_WIDTH,
+        "resultsHeight": RESULTS_EXPANDED_HEIGHT,
+        "rowHeight": 34,
+        "searchHeight": 40,
+        "categoryHeight": 24,
+    },
+    "comfortable": {
+        "windowWidth": 600,
+        "resultsHeight": 310,
+        "rowHeight": 42,
+        "searchHeight": 46,
+        "categoryHeight": 30,
+    },
+}
 POINTER_WINDOW_MARGIN = 12
 POINTER_VERTICAL_GAP = 18
 OPEN_FOCUS_ATTEMPTS = 2
@@ -966,14 +1024,14 @@ TIMELINE_ACTIONS = [
 ]
 
 FILTER_PALETTE = {
-    "Todos": "#AEB8C7",
-    "Video": "#A9E5D1",
-    "Audio": "#F5C3A9",
-    "Presets": "#D8C2F3",
-    "Projeto": "#B7D7F6",
-    "Favoritos": "#F2DA8A",
-    "Novo": "#9EE6D8",
-    "Transicoes": "#F3B6CD",
+    "Todos": "#E4E6EC",
+    "Video": "#38BDF8",
+    "Audio": "#34D399",
+    "Presets": "#FBBF24",
+    "Projeto": "#60A5FA",
+    "Favoritos": "#F472B6",
+    "Novo": "#2DD4BF",
+    "Transicoes": "#FB923C",
 }
 
 ITEM_TYPE_FILTER_KEYS = {
@@ -3090,10 +3148,42 @@ CATEGORY_TYPE_FILTERS = {
 }
 
 
+PROJECT_VIDEO_EXTS = {
+    ".mov", ".mp4", ".m4v", ".mkv", ".avi", ".mxf", ".webm", ".mts",
+    ".m2ts", ".wmv", ".flv", ".r3d", ".braw", ".ts", ".mpg", ".mpeg",
+}
+PROJECT_AUDIO_EXTS = {
+    ".wav", ".mp3", ".aac", ".flac", ".ogg", ".m4a", ".aif", ".aiff", ".wma", ".opus",
+}
+PROJECT_IMAGE_EXTS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff",
+    ".psd", ".ai", ".svg", ".heic", ".tga", ".exr", ".dpx",
+}
+PROJECT_MOTION_EXTS = {".mogrt", ".aep", ".aepx"}
+
+
+def classify_project_item(effect: dict) -> tuple[str, str]:
+    """Return (icon_kind, accent_color) for a Premiere project item."""
+    if effect.get("isSequence"):
+        return "sequence", "#4ADE80"
+    probe = str(effect.get("mediaPath") or effect.get("name") or "")
+    ext = Path(probe).suffix.lower()
+    if ext in PROJECT_VIDEO_EXTS:
+        return "project", "#60A5FA"
+    if ext in PROJECT_AUDIO_EXTS:
+        return "audio", "#2DD4BF"
+    if ext in PROJECT_IMAGE_EXTS:
+        return "image", "#C084FC"
+    if ext in PROJECT_MOTION_EXTS:
+        return "layers", "#F59E0B"
+    return "project", "#94A3B8"
+
+
 # Result-row presentation model, shared by every place that renders a palette row.
 def build_result_row_model(effect: dict) -> ResultRowModel:
     item_type = effect.get("type", "video")
     is_favorite = item_type == "favorite_item"
+    project_accent = None
     # icon_kind names the row icon ResultRow.qml draws: fx, audio, transition, preset,
     # project, favorite, layers or label.
     if item_type == "preset":
@@ -3106,7 +3196,7 @@ def build_result_row_model(effect: dict) -> ResultRowModel:
         subtitle = effect.get("category", "Transicoes")
     elif item_type == "project_item":
         type_label = tr("type_project")
-        icon_kind = "project"
+        icon_kind, project_accent = classify_project_item(effect)
         subtitle = effect.get("treePath") or effect.get("category", "Projeto")
     elif item_type == "label_color":
         type_label = tr("type_label")
@@ -3148,11 +3238,13 @@ def build_result_row_model(effect: dict) -> ResultRowModel:
     if idle_kind == "pinned":
         prefix = tr("idle_badge_pinned")
         subtitle = f"{prefix} · {subtitle}" if subtitle else prefix
-    elif idle_kind == "frequent":
-        prefix = tr("idle_badge_frequent")
-        subtitle = f"{prefix} · {subtitle}" if subtitle else prefix
     key = frecency.item_key(effect)
     is_pinned = bool(key and key in load_pinned_items())
+    accent_color = (
+        effect.get("labelColor") if item_type == "label_color"
+        else project_accent if item_type == "project_item"
+        else None
+    )
     return ResultRowModel(
         payload=effect,
         title=effect.get("name", ""),
@@ -3161,7 +3253,7 @@ def build_result_row_model(effect: dict) -> ResultRowModel:
         icon_kind=icon_kind,
         is_favorite=is_favorite,
         accent_kind=filter_key_for_item_type(item_type),
-        accent_color=effect.get("labelColor") if item_type == "label_color" else None,
+        accent_color=accent_color,
         is_pinned=is_pinned,
     )
 
@@ -3313,6 +3405,14 @@ class AppSettingsServices:
 
     def load_preferences(self) -> dict:
         return load_app_preferences()
+
+    def ui_density(self) -> str:
+        return load_ui_density()
+
+    def set_ui_density(self, density: str) -> None:
+        clean = save_ui_density(density)
+        self.palette.ui_density = clean
+        self.palette.qml_host.set_ui_density(clean)
 
     def save_preferences(
         self,
@@ -3685,6 +3785,7 @@ class QtEffectPalette:
         self.animations_enabled = prefs["animations"]
         self.reconstruct_easing_enabled = prefs["reconstructEasing"]
         self.native_preset_apply_enabled = prefs["nativePresetApply"]
+        self.ui_density = load_ui_density()
         self.native_preset_applicator = NativePresetApplicator() if NativePresetApplicator is not None else None
         if self.native_preset_apply_enabled and warmup_preset_cache is not None and not os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             warmup_preset_cache()
@@ -3728,6 +3829,7 @@ class QtEffectPalette:
             tr,
             category_label=tr_category,
             animations_enabled=self.animations_enabled,
+            ui_density=self.ui_density,
         )
         self.qml_host.load()
         self.window = self.qml_host.window
@@ -3760,7 +3862,7 @@ class QtEffectPalette:
         self.view_model.set_connection_state(self.loader.snapshot.connection_state)
 
     def _load_qt_fonts(self):
-        for font_path in (GOOGLE_SANS_FLEX_REGULAR, GOOGLE_SANS_FLEX_MEDIUM):
+        for font_path in (GOOGLE_SANS_FLEX_REGULAR, GOOGLE_SANS_FLEX_MEDIUM, CAL_SANS_REGULAR):
             if font_path.exists():
                 QtGui.QFontDatabase.addApplicationFont(str(font_path))
 
@@ -3949,13 +4051,21 @@ class QtEffectPalette:
         adapter = getattr(self, "execution_adapter", None)
         preferred_version = getattr(adapter, "host_version", None) if adapter is not None else None
 
-        # Query selection count on the Qt main thread (QWebSocket lives on the main thread).
+        # Query selection count & first clip duration on the Qt main thread (QWebSocket lives there).
         selected_count = None
-        if adapter is not None and hasattr(adapter, "selected_clip_count"):
-            try:
-                selected_count = adapter.selected_clip_count(timeout_ms=700)
-            except Exception:
-                selected_count = None
+        target_duration_ticks = None
+        if adapter is not None:
+            if hasattr(adapter, "selected_clip_info"):
+                try:
+                    selected_count, target_duration_ticks = adapter.selected_clip_info(timeout_ms=700)
+                except Exception:
+                    selected_count = None
+                    target_duration_ticks = None
+            elif hasattr(adapter, "selected_clip_count"):
+                try:
+                    selected_count = adapter.selected_clip_count(timeout_ms=700)
+                except Exception:
+                    selected_count = None
 
         if selected_count == 0:
             self._set_apply_busy(False)
@@ -3997,6 +4107,7 @@ class QtEffectPalette:
                     preferred_version=preferred_version,
                     paste_attributes_shortcut=open_paste_attributes,
                     focus_timeline_shortcut=focus_timeline_panel,
+                    target_duration_ticks=target_duration_ticks,
                 )
             except Exception as exc:
                 print(f"[NativePreset] EXCEPTION: {exc!r}")
@@ -4034,7 +4145,12 @@ class QtEffectPalette:
             self._dispatch_apply(effect)
             return
         generic_key = str(effect.get("genericKey") or "")
-        check_timestamp = adapter.check_track_availability(generic_key)
+        tree_path = str(effect.get("treePath") or "")
+        favorite_name = str(effect.get("name") or "") if effect.get("type") == "favorite_item" else ""
+        if tree_path or favorite_name:
+            check_timestamp = adapter.check_track_availability(generic_key, tree_path, favorite_name)
+        else:
+            check_timestamp = adapter.check_track_availability(generic_key)
         deadline = time.monotonic() + 2.0
 
         def poll():
@@ -5022,19 +5138,6 @@ class HotkeyListener:
                 callback_name="toggle_palette",
             ),
         ]
-        if core["quitShortcut"]:
-            quit_parsed = parse_hotkey_shortcut(core["quitShortcut"])
-            if quit_parsed is not None:
-                specs.append(
-                    HotkeySpec(
-                        id=3,
-                        name="quit",
-                        modifiers=quit_parsed[0],
-                        vk=quit_parsed[1],
-                        requires_premiere_focus=False,
-                        callback_name="quit",
-                    )
-                )
         specs.extend(load_custom_hotkey_specs())
         return specs
 

@@ -436,6 +436,126 @@ class TestPrfpsetIndexAndSynthesis(unittest.TestCase):
         self.assertEqual(len(comp_ids), 3)
         self.assertEqual(len(set(comp_ids)), 3)
 
+        # Matches real Premiere Pro 27 clipboard XML: intrinsic first, then standard video FX
+        # bottom-to-top in VideoComponentChain + ObjectID/doc order, with Component/ID assigned
+        # top-to-bottom (lowest ID = top effect in Effect Controls).
+        by_oid = {el.attrib["ObjectID"]: el for el in root if "ObjectID" in el.attrib}
+        chain = by_oid["66"]
+        chain_match_names = [
+            by_oid[c.attrib["ObjectRef"]].findtext("MatchName")
+            for c in chain.findall("./ComponentChain/Components/Component")
+        ]
+        self.assertEqual(
+            chain_match_names,
+            ["AE.ADBE Time Remapping", "AE.ADBE Lumetri", "AE.ADBE Geometry2"],
+        )
+
+    def test_video_fx_chain_matches_premiere_27_order_and_ids(self):
+        # Regression (verified against real Premiere Pro 27 Ctrl+C clipboard XML):
+        # VideoComponentChain & ObjectID/doc order store FX bottom-to-top (Mirror 2, Mirror 1, Transform),
+        # while Component/ID counts top-to-bottom (Transform lowest ID, Mirror 2 highest ID).
+        prfpset = """<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+  <BinTreeItem ObjectID="1">
+    <TreeItemBase><Name>Presets</Name></TreeItemBase>
+    <Items><Item Index="0" ObjectRef="10"/></Items>
+  </BinTreeItem>
+  <TreeItem ObjectID="10">
+    <TreeItemBase><Name>1. Main Preset</Name><Data ObjectRef="11"/></TreeItemBase>
+  </TreeItem>
+  <FilterPresetItem ObjectID="11">
+    <FilterPresets>
+      <FilterPreset Index="0" ObjectRef="12"/>
+      <FilterPreset Index="1" ObjectRef="14"/>
+      <FilterPreset Index="2" ObjectRef="16"/>
+    </FilterPresets>
+  </FilterPresetItem>
+  <FilterPreset ObjectID="12"><Component ObjectRef="13"/><FilterMatchName>AE.ADBE Geometry2</FilterMatchName><Type>0</Type><AnchorInPoint>1000</AnchorInPoint><AnchorOutPoint>34868800000</AnchorOutPoint></FilterPreset>
+  <VideoFilterComponent ObjectID="13" Version="9"><Component Version="7"><DisplayName>Transform</DisplayName><Params Version="1"/></Component><MatchName>AE.ADBE Geometry2</MatchName></VideoFilterComponent>
+  <FilterPreset ObjectID="14"><Component ObjectRef="15"/><FilterMatchName>AE.ADBE Mirror</FilterMatchName><Type>0</Type><AnchorInPoint>1000</AnchorInPoint><AnchorOutPoint>34868800000</AnchorOutPoint></FilterPreset>
+  <VideoFilterComponent ObjectID="15" Version="9"><Component Version="7"><DisplayName>Mirror</DisplayName><InstanceName>Mirror 1</InstanceName><Params Version="1"/></Component><MatchName>AE.ADBE Mirror</MatchName></VideoFilterComponent>
+  <FilterPreset ObjectID="16"><Component ObjectRef="17"/><FilterMatchName>AE.ADBE Mirror</FilterMatchName><Type>0</Type><AnchorInPoint>1000</AnchorInPoint><AnchorOutPoint>34868800000</AnchorOutPoint></FilterPreset>
+  <VideoFilterComponent ObjectID="17" Version="9"><Component Version="7"><DisplayName>Mirror</DisplayName><InstanceName>Mirror 2</InstanceName><Params Version="1"/></Component><MatchName>AE.ADBE Mirror</MatchName></VideoFilterComponent>
+</PremiereData>
+"""
+        path = Path(self._tmp.name) / "order_test.prfpset"
+        path.write_text(prfpset, encoding="utf-8")
+        st = path.stat()
+        idx = _PrfpsetIndex(path, st.st_mtime_ns, st.st_size)
+        entry = idx.lookup("1. Main Preset")
+        self.assertIsNotNone(entry)
+        synth = synthesize_trackitem_xml(idx.by_id, entry.filter_preset_ids, entry.name)
+        self.assertIsNotNone(synth)
+        self.assertEqual(synth.filter_names, ("Transform", "Mirror", "Mirror"))
+        root = ET.fromstring(synth.xml_text)
+        by_oid = {el.attrib["ObjectID"]: el for el in root if "ObjectID" in el.attrib}
+        chain = by_oid["66"]
+        chain_labels = [
+            by_oid[c.attrib["ObjectRef"]].findtext("./Component/InstanceName")
+            or by_oid[c.attrib["ObjectRef"]].findtext("./Component/DisplayName")
+            for c in chain.findall("./ComponentChain/Components/Component")
+        ]
+        chain_ids = [
+            int(by_oid[c.attrib["ObjectRef"]].findtext("./Component/ID"))
+            for c in chain.findall("./ComponentChain/Components/Component")
+        ]
+        self.assertEqual(chain_labels, ["Mirror 2", "Mirror 1", "Transform"])
+        self.assertEqual(chain_ids, [12, 11, 10])
+        # Document order and ObjectID ascending also match bottom-to-top
+        doc_labels = [
+            el.findtext("./Component/InstanceName") or el.findtext("./Component/DisplayName")
+            for el in root if el.tag == "VideoFilterComponent"
+        ]
+        self.assertEqual(doc_labels, ["Mirror 2", "Mirror 1", "Transform"])
+        # Short presets (< 1s) must preserve their real duration rather than clamping to 1s.
+        ti = by_oid["62"].find("./ClipTrackItem/TrackItem")
+        self.assertEqual(ti.findtext("End"), "34868799000")
+
+    def test_subcomponent_mask_gets_unique_component_id(self):
+        prfpset = """<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+  <BinTreeItem ObjectID="1">
+    <TreeItemBase><Name>Presets</Name></TreeItemBase>
+    <Items><Item Index="0" ObjectRef="10"/></Items>
+  </BinTreeItem>
+  <TreeItem ObjectID="10">
+    <TreeItemBase><Name>Masked Tint</Name><Data ObjectRef="11"/></TreeItemBase>
+  </TreeItem>
+  <FilterPresetItem ObjectID="11">
+    <FilterPresets>
+      <FilterPreset Index="0" ObjectRef="12"/>
+    </FilterPresets>
+  </FilterPresetItem>
+  <FilterPreset ObjectID="12"><Component ObjectRef="13"/><FilterMatchName>AE.ADBE Tint</FilterMatchName><Type>1</Type><AnchorInPoint>0</AnchorInPoint><AnchorOutPoint>254016000000</AnchorOutPoint></FilterPreset>
+  <VideoFilterComponent ObjectID="13" Version="9">
+    <Component Version="7"><DisplayName>Tint</DisplayName><Params Version="1"/></Component>
+    <MatchName>AE.ADBE Tint</MatchName>
+    <SubComponents Version="1"><SubComponent Index="0" ObjectRef="14"/></SubComponents>
+  </VideoFilterComponent>
+  <VideoFilterComponent ObjectID="14" Version="9">
+    <Component Version="7"><DisplayName>Mask2</DisplayName><InstanceName>1</InstanceName><Params Version="1"/></Component>
+    <MatchName>AE.ADBE AEMask2</MatchName>
+  </VideoFilterComponent>
+</PremiereData>
+"""
+        path = Path(self._tmp.name) / "mask_test.prfpset"
+        path.write_text(prfpset, encoding="utf-8")
+        st = path.stat()
+        idx = _PrfpsetIndex(path, st.st_mtime_ns, st.st_size)
+        entry = idx.lookup("Masked Tint")
+        self.assertIsNotNone(entry)
+        synth = synthesize_trackitem_xml(idx.by_id, entry.filter_preset_ids, entry.name)
+        self.assertIsNotNone(synth)
+        root = ET.fromstring(synth.xml_text)
+        by_oid = {el.attrib["ObjectID"]: el for el in root if "ObjectID" in el.attrib}
+        tint = next(el for el in root if el.tag == "VideoFilterComponent" and el.findtext("MatchName") == "AE.ADBE Tint")
+        sub_oid = tint.find("./SubComponents/SubComponent").attrib["ObjectRef"]
+        mask = by_oid[sub_oid]
+        tint_id = tint.findtext("./Component/ID")
+        mask_id = mask.findtext("./Component/ID")
+        self.assertTrue(tint_id and mask_id)
+        self.assertNotEqual(tint_id, mask_id)
+
 
 class TestPasteAttributesCheckboxClassifier(unittest.TestCase):
     def test_classifies_all_states_across_dpi_scales(self):

@@ -15,6 +15,7 @@ from PySide6 import QtCore
 from shortcut_keys import MODIFIER_VKS, VK_BACK, VK_DELETE, VK_ESCAPE, shortcut_text
 
 LANGUAGES = (("en", "English"), ("pt", "Português"))
+UI_DENSITY_CODES = ("ultra", "compact", "comfortable")
 
 
 class SettingsServices(Protocol):
@@ -59,6 +60,7 @@ class SettingsServices(Protocol):
 
 class GeneralSettingsViewModel(QtCore.QObject):
     languageChanged = QtCore.Signal()
+    uiDensityChanged = QtCore.Signal()
     animationsChanged = QtCore.Signal()
     reconstructEasingChanged = QtCore.Signal()
     nativePresetApplyChanged = QtCore.Signal()
@@ -80,6 +82,7 @@ class GeneralSettingsViewModel(QtCore.QObject):
         super().__init__(parent)
         self._services = services
         self._language = ""
+        self._ui_density = "compact"
         self._animations = True
         self._reconstruct_easing = True
         self._native_preset_apply = True
@@ -114,6 +117,21 @@ class GeneralSettingsViewModel(QtCore.QObject):
     @QtCore.Property("QVariantList", constant=True)
     def languages(self) -> list:
         return [{"code": code, "label": label} for code, label in LANGUAGES]
+
+    @QtCore.Property(str, notify=uiDensityChanged)
+    def uiDensity(self) -> str:
+        return self._ui_density
+
+    @QtCore.Property(int, notify=uiDensityChanged)
+    def uiDensityIndex(self) -> int:
+        return UI_DENSITY_CODES.index(self._ui_density) if self._ui_density in UI_DENSITY_CODES else 1
+
+    @QtCore.Property("QVariantList", notify=languageChanged)
+    def uiDensities(self) -> list:
+        return [
+            {"code": code, "label": self._services.translate(f"ui_density_{code}")}
+            for code in UI_DENSITY_CODES
+        ]
 
     @QtCore.Property(bool, notify=animationsChanged)
     def animations(self) -> bool:
@@ -198,6 +216,11 @@ class GeneralSettingsViewModel(QtCore.QObject):
         """Re-read everything; settings can change elsewhere (the tray's language menu)."""
         prefs = self._services.load_preferences()
         self._set("_language", self._services.current_language(), self.languageChanged)
+        density_loader = getattr(self._services, "ui_density", None)
+        density = str(density_loader() if callable(density_loader) else "compact").strip().lower()
+        if density not in UI_DENSITY_CODES:
+            density = "compact"
+        self._set("_ui_density", density, self.uiDensityChanged)
         self._set("_animations", bool(prefs.get("animations", True)), self.animationsChanged)
         self._set("_reconstruct_easing", bool(prefs.get("reconstructEasing", True)),
                   self.reconstructEasingChanged)
@@ -216,6 +239,16 @@ class GeneralSettingsViewModel(QtCore.QObject):
         self._set("_nest_bin", str(nest_prefs.get("nestBin") or self.DEFAULT_NEST_BIN), self.nestConfigChanged)
         self._set("_nest_prefix", str(nest_prefs.get("nestPrefix") or self.DEFAULT_NEST_PREFIX), self.nestConfigChanged)
         self._refresh_favorites()
+
+    @QtCore.Slot(str)
+    def set_ui_density(self, density: str) -> None:
+        clean = str(density or "compact").strip().lower()
+        if clean not in UI_DENSITY_CODES or clean == self._ui_density:
+            return
+        saver = getattr(self._services, "set_ui_density", None)
+        if callable(saver):
+            saver(clean)
+        self._set("_ui_density", clean, self.uiDensityChanged)
 
     @QtCore.Slot(str)
     def set_nest_bin(self, value: str) -> None:

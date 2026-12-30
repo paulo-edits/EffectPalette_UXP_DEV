@@ -1,9 +1,8 @@
 import QtQuick
 import "."
 
-// One section: its header, then its content in a column, scrolling when it is taller than
-// the window. A section with its own scrolling list sets fillsHeight and gets the page's
-// remaining height instead.
+// Centered max-width content column (680px max) so controls never drift 900px away from
+// their labels when the window is resized or maximized.
 Flickable {
     id: page
     property string title
@@ -14,14 +13,14 @@ Flickable {
     clip: true
     interactive: !fillsHeight
     contentWidth: width
-    contentHeight: column.implicitHeight + 2 * Theme.spaceXl
+    contentHeight: column.implicitHeight + Theme.spaceXl * 2
     boundsBehavior: Flickable.StopAtBounds
 
     Column {
         id: column
-        x: Theme.spaceXl + Theme.spaceMd
-        y: Theme.spaceXl
-        width: page.width - 2 * x
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Theme.spaceLg
+        width: Math.min(page.width - 48, 680)
         spacing: Theme.spaceLg
         SectionHeader { id: header; width: parent.width; title: page.title; description: page.description }
         Column {
@@ -29,7 +28,7 @@ Flickable {
             width: parent.width
             spacing: Theme.spaceLg
             height: page.fillsHeight
-                    ? page.height - 2 * Theme.spaceXl - header.height - column.spacing
+                    ? page.height - Theme.spaceLg * 2 - header.height - column.spacing
                     : implicitHeight
         }
     }

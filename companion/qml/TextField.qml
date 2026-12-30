@@ -1,7 +1,6 @@
 import QtQuick
 import "."
 
-// A single-line text box on the app window's surfaces.
 Rectangle {
     id: field
     property alias text: input.text
@@ -10,10 +9,11 @@ Rectangle {
     signal downPressed()
     function takeFocus() { input.forceActiveFocus() }
 
-    implicitWidth: 240
-    implicitHeight: 32
-    radius: Theme.radiusSm + 1
-    color: Theme.surfaceOverlay
+    implicitWidth: 220
+    implicitHeight: 28
+    radius: Theme.radiusMd
+    color: Theme.surfaceRaised
+    border.width: 1
     border.color: input.activeFocus ? Theme.accent : Theme.border
 
     TextInput {
@@ -24,6 +24,7 @@ Rectangle {
         verticalAlignment: TextInput.AlignVCenter
         color: Theme.text
         selectionColor: Theme.accent
+        selectedTextColor: "#0B0C0F"
         font.family: Theme.fontFamily
         font.pixelSize: Theme.sizeBody
         clip: true

@@ -5,13 +5,15 @@ Rectangle {
     property string key
     height: 22
     width: Math.max(22, keyText.implicitWidth + 12)
-    radius: 5
-    color: Theme.surfaceOverlay
+    radius: Theme.radiusSm
+    color: Theme.surfaceRaised
+    border.width: 1
     border.color: Theme.border
     Text {
         id: keyText
         anchors.centerIn: parent
-        text: parent.key; color: Theme.textMuted
-        font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.Medium
+        text: parent.key
+        color: Theme.text
+        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall; font.weight: Font.Medium
     }
 }

@@ -33,23 +33,14 @@ Item {
         }
     }
 
-    Text {
-        id: hint
-        y: filters.height + Theme.spaceSm
-        width: parent.width
-        wrapMode: Text.WordWrap
-        text: i18n.t("shortcuts_hint") + i18n.retranslate
-        color: Theme.textFaint
-        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeCaption
-    }
-
     Rectangle {
-        y: hint.y + hint.height + Theme.spaceMd
+        y: filters.height + Theme.spaceMd
         width: parent.width
         height: parent.height - y - summary.height - Theme.spaceMd
-        radius: Theme.radiusMd
+        radius: Theme.radiusLg
         color: Theme.surfaceRaised
-        border.color: Theme.border
+        border.width: 1
+        border.color: Theme.borderSubtle
 
         ListView {
             id: list

@@ -40,7 +40,7 @@ class ScriptedAdapter(StubAdapter):
         self.executed.append(effect)
         return 1000.0 + len(self.executed)
 
-    def check_track_availability(self, generic_key=""):
+    def check_track_availability(self, generic_key="", tree_path="", favorite_name=""):
         self.track_checks.append(generic_key)
         return 5000.0 + len(self.track_checks)
 

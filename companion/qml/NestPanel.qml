@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import "."
 
 Item {
@@ -11,6 +10,7 @@ Item {
     property string labelKey: "nest_name_label"
     property string hintKey: "nest_name_hint"
     property string confirmKey: "nest_confirm"
+    property color accentColor: Theme.accent
 
     signal confirmed(string name)
     signal cancelled()
@@ -26,7 +26,7 @@ Item {
     function confirm() { control.confirmed(nameInput.text.trim()); control.open = false }
     function cancel() { control.open = false; control.cancelled() }
 
-    implicitHeight: open ? 128 : 0
+    implicitHeight: open ? (panelBody.implicitHeight + Theme.spaceLg * 2 + Theme.spaceSm * 2) : 0
     clip: true
 
     Behavior on implicitHeight {
@@ -38,7 +38,7 @@ Item {
         anchors.fill: parent
         anchors.margins: Theme.spaceSm
         radius: Theme.radiusMd
-        color: Theme.surfaceOverlay
+        color: Theme.surfaceRaised
         border.width: 1
         border.color: Theme.border
         opacity: control.open ? 1 : 0
@@ -49,16 +49,18 @@ Item {
         }
 
         Column {
-            anchors.fill: parent
-            anchors.margins: Theme.spaceMd
-            spacing: Theme.spaceSm
+            id: panelBody
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Theme.spaceLg
+            spacing: Theme.spaceMd
 
             Text {
                 text: i18n.t(control.titleKey) + i18n.retranslate
                 color: Theme.text
-                font.family: Theme.fontFamily
+                font.family: Theme.displayFamily
                 font.pixelSize: Theme.sizeTitle
-                font.bold: true
             }
 
             Text {
@@ -66,28 +68,26 @@ Item {
                 color: Theme.textMuted
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.sizeCaption
-                font.bold: true
+                font.weight: Font.Medium
             }
 
             Rectangle {
                 width: parent.width
-                height: 30
+                height: 28
                 radius: Theme.radiusSm
                 color: Theme.surface
                 border.width: 1
-                border.color: nameInput.activeFocus ? Theme.accent : Theme.border
-
-                Behavior on border.color {
-                    enabled: Theme.animationsEnabled
-                    ColorAnimation { duration: Theme.durFast }
-                }
+                border.color: nameInput.activeFocus ? control.accentColor : Theme.border
 
                 TextInput {
                     id: nameInput
                     anchors.fill: parent
-                    anchors.margins: Theme.spaceSm
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
                     verticalAlignment: TextInput.AlignVCenter
                     color: Theme.text
+                    selectionColor: control.accentColor
+                    selectedTextColor: "#0B0C0F"
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.sizeBody
                     onAccepted: control.confirm()
@@ -109,16 +109,11 @@ Item {
 
                 Rectangle {
                     width: cancelLabel.implicitWidth + Theme.spaceLg * 2
-                    height: 28
+                    height: 26
                     radius: Theme.radiusSm
-                    color: cancelArea.containsMouse ? Theme.surface : "transparent"
+                    color: cancelArea.containsMouse ? Theme.surfaceOverlay : "transparent"
                     border.width: 1
                     border.color: Theme.border
-
-                    Behavior on color {
-                        enabled: Theme.animationsEnabled
-                        ColorAnimation { duration: Theme.durFast }
-                    }
 
                     Text {
                         id: cancelLabel
@@ -126,7 +121,7 @@ Item {
                         text: i18n.t("nest_cancel") + i18n.retranslate
                         color: Theme.textMuted
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.sizeCaption
+                        font.pixelSize: Theme.sizeSmall
                     }
 
                     MouseArea {
@@ -140,25 +135,18 @@ Item {
 
                 Rectangle {
                     width: confirmLabel.implicitWidth + Theme.spaceLg * 2
-                    height: 28
+                    height: 26
                     radius: Theme.radiusSm
-                    color: confirmArea.containsMouse
-                           ? Qt.lighter(Theme.accent, 1.15)
-                           : Theme.accent
-
-                    Behavior on color {
-                        enabled: Theme.animationsEnabled
-                        ColorAnimation { duration: Theme.durFast }
-                    }
+                    color: confirmArea.containsMouse ? Qt.lighter(control.accentColor, 1.1) : control.accentColor
 
                     Text {
                         id: confirmLabel
                         anchors.centerIn: parent
                         text: i18n.t(control.confirmKey) + i18n.retranslate
-                        color: "#FFFFFF"
+                        color: "#0B0C0F"
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.sizeCaption
-                        font.bold: true
+                        font.pixelSize: Theme.sizeSmall
+                        font.weight: Font.DemiBold
                     }
 
                     MouseArea {

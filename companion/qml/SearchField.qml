@@ -1,12 +1,15 @@
 import QtQuick
-import QtQuick.Controls
 import "."
 
+// Pure minimal search bar: crisp magnifier icon, optional inline active-filter chip
+// (only visible when filtering by a category), and Cal Sans search input.
 Item {
     id: control
 
     property alias text: input.text
     property bool inputHasFocus: input.activeFocus
+    property color accentColor: Theme.accent
+    property string activeCategory: "Todos"
 
     signal accepted()
     signal acceptedWithModifiers(int modifiers)
@@ -14,51 +17,94 @@ Item {
     signal dismissed()
     signal refreshRequested()
     signal cycleCategory(int step)
+    signal clearCategoryRequested()
     signal pinToggleRequested()
     signal quickApplyIndexRequested(int index)
 
     function takeFocus() { input.forceActiveFocus() }
 
-    implicitHeight: 56
+    readonly property bool hasFilter: activeCategory.length > 0 && activeCategory !== "Todos"
+    readonly property color filterColor: metrics.accentFor(activeCategory)
 
-    // A magnifier drawn in place: no icon font or image asset to ship.
+    implicitHeight: metrics.searchHeight
+
     Canvas {
         id: searchIcon
         objectName: "searchIcon"
-        width: 18; height: 18
+        width: 15; height: 15
         anchors.left: parent.left
         anchors.leftMargin: Theme.spaceLg
         anchors.verticalCenter: parent.verticalCenter
+        property color tint: control.hasFilter ? control.filterColor : Theme.textMuted
+        onTintChanged: requestPaint()
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            ctx.strokeStyle = "" + Theme.textMuted
-            ctx.lineWidth = 1.8
+            ctx.strokeStyle = "" + tint
+            ctx.lineWidth = 1.7
             ctx.lineCap = "round"
-            ctx.beginPath(); ctx.arc(7.5, 7.5, 5.5, 0, Math.PI * 2); ctx.stroke()
-            ctx.beginPath(); ctx.moveTo(11.6, 11.6); ctx.lineTo(16, 16); ctx.stroke()
+            ctx.beginPath(); ctx.arc(6.5, 6.5, 4.6, 0, Math.PI * 2); ctx.stroke()
+            ctx.beginPath(); ctx.moveTo(10.0, 10.0); ctx.lineTo(13.5, 13.5); ctx.stroke()
+        }
+    }
+
+    // Only shown when a category filter is active (e.g. via Tab or /trans).
+    Rectangle {
+        id: activeFilterChip
+        objectName: "activeFilterChip"
+        visible: control.hasFilter
+        anchors.left: searchIcon.right
+        anchors.leftMargin: visible ? Theme.spaceMd : 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: visible ? chipRow.implicitWidth + 12 : 0
+        height: 22
+        radius: Theme.radiusSm
+        color: Qt.rgba(control.filterColor.r, control.filterColor.g, control.filterColor.b, 0.16)
+        border.width: 1
+        border.color: Qt.rgba(control.filterColor.r, control.filterColor.g, control.filterColor.b, 0.42)
+
+        Row {
+            id: chipRow
+            anchors.centerIn: parent
+            spacing: 4
+            Text {
+                text: i18n.category(control.activeCategory) + i18n.retranslate
+                color: control.filterColor
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.sizeSmall
+                font.weight: Font.Medium
+            }
+            Text {
+                text: "×"
+                color: control.filterColor
+                opacity: 0.75
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.sizeBody
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: control.clearCategoryRequested()
         }
     }
 
     TextInput {
         id: input
         objectName: "searchInput"
-        // Anchored between the icon and the refresh button, so the button keeps its
-        // place in the right-hand column above the connection dot.
-        anchors.left: searchIcon.right
+        anchors.left: activeFilterChip.right
         anchors.leftMargin: Theme.spaceMd
-        anchors.right: refreshButton.left
-        anchors.rightMargin: Theme.spaceMd
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.spaceLg
         anchors.verticalCenter: parent.verticalCenter
         color: Theme.text
-        font.family: Theme.fontFamily
+        font.family: Theme.displayFamily
         font.pixelSize: Theme.sizeInput
-        selectionColor: Theme.accent
+        selectionColor: control.accentColor
+        selectedTextColor: "#0B0C0F"
         clip: true
 
-        // Tab / Shift+Tab switch category. Accepting the event keeps the caret here:
-        // left unhandled, Qt Quick would move focus along the tab chain instead.
-        // Windows delivers Shift+Tab as Key_Backtab; Tab with Shift is handled too.
         Keys.onPressed: (event) => {
             if (event.key === Qt.Key_Backtab
                     || (event.key === Qt.Key_Tab && (event.modifiers & Qt.ShiftModifier))) {
@@ -80,6 +126,9 @@ Item {
                     && event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
                 control.quickApplyIndexRequested(event.key - Qt.Key_1)
                 event.accepted = true
+            } else if (event.key === Qt.Key_Backspace && input.text.length === 0 && control.hasFilter) {
+                control.clearCategoryRequested()
+                event.accepted = true
             }
         }
         Keys.onDownPressed: control.moveSelection(1)
@@ -97,42 +146,7 @@ Item {
         text: i18n.t("search_placeholder") + i18n.retranslate
         color: Theme.textFaint
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.sizeInput
+        font.pixelSize: Theme.sizeBody + 1
         elide: Text.ElideRight
-    }
-
-    // An icon, not a boxed button: only hover gives it a surface.
-    Rectangle {
-        id: refreshButton
-        objectName: "refreshButton"
-        width: Theme.iconButtonSize; height: Theme.iconButtonSize
-        anchors.right: parent.right
-        anchors.rightMargin: Theme.spaceLg
-        anchors.verticalCenter: parent.verticalCenter
-        radius: Theme.radiusSm
-        color: refreshArea.containsMouse ? Theme.surfaceOverlay : "transparent"
-        border.width: 0
-
-        Behavior on color {
-            enabled: Theme.animationsEnabled
-            ColorAnimation { duration: Theme.durFast }
-        }
-
-        Text {
-            objectName: "refreshGlyph"
-            anchors.centerIn: parent
-            text: "↻"
-            color: Theme.textMuted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.sizeBody
-        }
-
-        MouseArea {
-            id: refreshArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: control.refreshRequested()
-        }
     }
 }

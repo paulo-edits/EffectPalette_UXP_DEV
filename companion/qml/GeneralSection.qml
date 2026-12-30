@@ -7,6 +7,7 @@ Column {
     spacing: Theme.spaceLg
 
     Card {
+        title: i18n.t("settings_group_interface") + i18n.retranslate
         SettingRow {
             label: i18n.t("settings_language") + i18n.retranslate
             Select {
@@ -17,31 +18,30 @@ Column {
                 currentIndex: general.languageIndex
                 onActivated: (index) => {
                     general.set_language(general.languages[index].code)
-                    // Activation broke the binding; restore it so tray changes show up here.
                     languageSelect.currentIndex = Qt.binding(() => general.languageIndex)
                 }
             }
         }
         SettingRow {
             divider: true
+            label: i18n.t("settings_ui_density") + i18n.retranslate
+            Select {
+                id: uiDensitySelect
+                objectName: "uiDensitySelect"
+                model: general.uiDensities
+                textRole: "label"
+                currentIndex: general.uiDensityIndex
+                onActivated: (index) => {
+                    general.set_ui_density(general.uiDensities[index].code)
+                    uiDensitySelect.currentIndex = Qt.binding(() => general.uiDensityIndex)
+                }
+            }
+        }
+        SettingRow {
+            divider: true
             label: i18n.t("settings_animations") + i18n.retranslate
-            hint: i18n.t("settings_animations_hint") + i18n.retranslate
             Switch { objectName: "animationsSwitch"; checked: general.animations
                      onToggled: (on) => general.set_animations(on) }
-        }
-        SettingRow {
-            divider: true
-            label: i18n.t("settings_native_preset_apply") + i18n.retranslate
-            hint: i18n.t("settings_native_preset_apply_hint") + i18n.retranslate
-            Switch { objectName: "nativePresetApplySwitch"; checked: general.nativePresetApply
-                     onToggled: (on) => general.set_native_preset_apply(on) }
-        }
-        SettingRow {
-            divider: true
-            label: i18n.t("settings_easing") + i18n.retranslate
-            hint: i18n.t("settings_easing_hint") + i18n.retranslate
-            Switch { objectName: "easingSwitch"; checked: general.reconstructEasing
-                     onToggled: (on) => general.set_reconstruct_easing(on) }
         }
         SettingRow {
             objectName: "startupRow"
@@ -51,123 +51,59 @@ Column {
             Switch { objectName: "startupSwitch"; checked: general.startWithWindows
                      onToggled: (on) => general.set_start_with_windows(on) }
         }
-    }
-
-    Card {
         SettingRow {
             objectName: "paletteShortcutRow"
-            label: i18n.t("settings_palette_shortcut") + i18n.retranslate
-            hint: i18n.t("settings_palette_shortcut_hint") + i18n.retranslate
-            error: general.paletteShortcutError
-            Row {
-                spacing: Theme.spaceXs
-                Rectangle {
-                    id: paletteShortcutCell
-                    objectName: "paletteShortcutCell"
-                    width: Math.max(120, paletteKeyRow.implicitWidth + Theme.spaceMd)
-                    height: 28
-                    radius: Theme.radiusSm
-                    color: general.capturingKey === "palette" ? Theme.surfaceOverlay : "transparent"
-                    border.color: general.capturingKey === "palette"
-                                  ? Theme.accent
-                                  : (paletteShortcutArea.containsMouse ? Theme.border : "transparent")
-                    Row {
-                        id: paletteKeyRow
-                        anchors.centerIn: parent
-                        spacing: Theme.spaceXs
-                        visible: general.capturingKey !== "palette"
-                        Repeater {
-                            model: general.paletteShortcut.length > 0 ? general.paletteShortcut.split("+") : []
-                            delegate: Keycap { required property string modelData; key: modelData }
-                        }
-                    }
-                    Text {
-                        objectName: "paletteCapturePrompt"
-                        visible: general.capturingKey === "palette"
-                        anchors.centerIn: parent
-                        text: i18n.t("shortcuts_press_keys") + i18n.retranslate
-                        color: Theme.accent
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
-                    }
-                    MouseArea {
-                        id: paletteShortcutArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: general.begin_capture("palette")
-                    }
-                }
-            }
-        }
-        SettingRow {
-            objectName: "quitShortcutRow"
             divider: true
-            label: i18n.t("settings_quit_shortcut") + i18n.retranslate
-            hint: i18n.t("settings_quit_shortcut_hint") + i18n.retranslate
-            error: general.quitShortcutError
-            Row {
-                spacing: Theme.spaceXs
-                Rectangle {
-                    id: quitShortcutCell
-                    objectName: "quitShortcutCell"
-                    width: Math.max(96, Math.max(quitKeyRow.implicitWidth, quitDisabledText.implicitWidth) + Theme.spaceMd)
-                    height: 28
-                    radius: Theme.radiusSm
-                    color: general.capturingKey === "quit" ? Theme.surfaceOverlay : "transparent"
-                    border.color: general.capturingKey === "quit"
-                                  ? Theme.accent
-                                  : (quitShortcutArea.containsMouse ? Theme.border : "transparent")
-                    Row {
-                        id: quitKeyRow
-                        anchors.centerIn: parent
-                        spacing: Theme.spaceXs
-                        visible: general.capturingKey !== "quit" && general.quitShortcut.length > 0
-                        Repeater {
-                            model: general.quitShortcut.length > 0 ? general.quitShortcut.split("+") : []
-                            delegate: Keycap { required property string modelData; key: modelData }
-                        }
-                    }
-                    Text {
-                        id: quitDisabledText
-                        objectName: "quitShortcutDisabled"
-                        visible: general.capturingKey !== "quit" && general.quitShortcut.length === 0
-                        anchors.centerIn: parent
-                        text: i18n.t("settings_shortcut_disabled") + i18n.retranslate
-                        color: Theme.textFaint
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
-                    }
-                    Text {
-                        objectName: "quitCapturePrompt"
-                        visible: general.capturingKey === "quit"
-                        anchors.centerIn: parent
-                        text: i18n.t("shortcuts_press_keys") + i18n.retranslate
-                        color: Theme.accent
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
-                    }
-                    MouseArea {
-                        id: quitShortcutArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: general.begin_capture("quit")
+            label: i18n.t("settings_palette_shortcut") + i18n.retranslate
+            error: general.paletteShortcutError
+            Rectangle {
+                id: paletteShortcutCell
+                objectName: "paletteShortcutCell"
+                width: general.capturingKey === "palette"
+                       ? Math.max(120, paletteCaptureText.implicitWidth + Theme.spaceMd)
+                       : (paletteKeyRow.implicitWidth + 12)
+                height: 28
+                radius: Theme.radiusSm
+                color: general.capturingKey === "palette" ? Theme.surfaceOverlay : "transparent"
+                border.color: general.capturingKey === "palette"
+                              ? Theme.accent
+                              : (paletteShortcutArea.containsMouse ? Theme.border : "transparent")
+                Row {
+                    id: paletteKeyRow
+                    anchors.centerIn: parent
+                    spacing: Theme.spaceXs
+                    visible: general.capturingKey !== "palette"
+                    Repeater {
+                        model: general.paletteShortcut.length > 0 ? general.paletteShortcut.split("+") : []
+                        delegate: Keycap { required property string modelData; key: modelData }
                     }
                 }
-                IconButton {
-                    objectName: "quitShortcutClear"
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: general.quitShortcut.length > 0
-                    tip: i18n.t("shortcuts_remove") + i18n.retranslate
-                    onClicked: general.clear_quit_shortcut()
+                Text {
+                    id: paletteCaptureText
+                    objectName: "paletteCapturePrompt"
+                    visible: general.capturingKey === "palette"
+                    anchors.centerIn: parent
+                    text: i18n.t("shortcuts_press_keys") + i18n.retranslate
+                    color: Theme.accent
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.sizeSmall
+                }
+                MouseArea {
+                    id: paletteShortcutArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: general.begin_capture("palette")
                 }
             }
         }
     }
 
     Card {
+        title: i18n.t("settings_group_favorites") + i18n.retranslate
         SettingRow {
             objectName: "favoritesTemplateRow"
             label: i18n.t("settings_favorites_template") + i18n.retranslate
-            hint: general.favoritesSummary + " · " + i18n.t("settings_favorites_template_hint") + i18n.retranslate
+            hint: general.favoritesSummary
             error: general.favoritesError
             Row {
                 spacing: Theme.spaceSm
@@ -187,7 +123,6 @@ Column {
             objectName: "favoritesMediaRow"
             divider: true
             label: i18n.t("settings_favorites_media") + i18n.retranslate
-            hint: i18n.t("settings_favorites_media_hint") + i18n.retranslate
             Button {
                 objectName: "addFavoriteMediaButton"
                 text: i18n.t("settings_favorites_add_media") + i18n.retranslate
@@ -210,14 +145,26 @@ Column {
     }
 
     Card {
+        title: i18n.t("settings_group_premiere") + i18n.retranslate
+        SettingRow {
+            label: i18n.t("settings_native_preset_apply") + i18n.retranslate
+            Switch { objectName: "nativePresetApplySwitch"; checked: general.nativePresetApply
+                     onToggled: (on) => general.set_native_preset_apply(on) }
+        }
+        SettingRow {
+            divider: true
+            label: i18n.t("settings_easing") + i18n.retranslate
+            Switch { objectName: "easingSwitch"; checked: general.reconstructEasing
+                     onToggled: (on) => general.set_reconstruct_easing(on) }
+        }
         SettingRow {
             objectName: "nestBinRow"
+            divider: true
             label: i18n.t("settings_nest_bin") + i18n.retranslate
-            hint: i18n.t("settings_nest_bin_hint") + i18n.retranslate
             TextField {
                 id: nestBinField
                 objectName: "nestBinField"
-                implicitWidth: 190
+                implicitWidth: 186
                 text: general.nestBin
                 placeholder: "Nested Clips"
                 onAccepted: general.set_nest_bin(text)
@@ -233,11 +180,10 @@ Column {
             objectName: "nestPrefixRow"
             divider: true
             label: i18n.t("settings_nest_prefix") + i18n.retranslate
-            hint: i18n.t("settings_nest_prefix_hint") + i18n.retranslate
             TextField {
                 id: nestPrefixField
                 objectName: "nestPrefixField"
-                implicitWidth: 190
+                implicitWidth: 186
                 text: general.nestPrefix
                 placeholder: "FXN-"
                 onAccepted: general.set_nest_prefix(text)
@@ -252,12 +198,11 @@ Column {
     }
 
     Card {
+        title: i18n.t("settings_group_backup") + i18n.retranslate
         SettingRow {
             objectName: "settingsBackupRow"
             label: i18n.t("settings_backup") + i18n.retranslate
-            hint: general.backupStatus.length > 0
-                  ? general.backupStatus
-                  : (i18n.t("settings_backup_hint") + i18n.retranslate)
+            hint: general.backupStatus
             error: general.backupError
             Row {
                 spacing: Theme.spaceSm

@@ -18,13 +18,22 @@ Rectangle {
     readonly property bool capturing: shortcuts.capturingKey === key
 
     width: ListView.view ? ListView.view.width : 0
-    height: message.length > 0 ? 58 : 44
-    radius: Theme.radiusSm
-    // The keyboard's row, shown only while the list has focus -- not a selection on open.
-    color: ListView.isCurrentItem && ListView.view.activeFocus ? Theme.surfaceOverlay : "transparent"
+    height: message.length > 0 ? 50 : 38
+    radius: Theme.radiusMd
+    color: ListView.isCurrentItem && ListView.view.activeFocus ? Theme.surfaceOverlay
+         : rowHover.containsMouse ? Qt.rgba(1, 1, 1, 0.03)
+         : "transparent"
+
+    Rectangle {
+        visible: row.index > 0
+        x: Theme.spaceMd; width: parent.width - 2 * Theme.spaceMd; height: 1
+        color: Theme.borderSubtle
+    }
 
     MouseArea {
+        id: rowHover
         anchors.fill: parent
+        hoverEnabled: true
         onClicked: {
             row.ListView.view.currentIndex = row.index
             row.ListView.view.forceActiveFocus()
@@ -114,7 +123,7 @@ Rectangle {
         }
 
         Item {
-            width: 36; height: 20
+            width: 44; height: 22
             anchors.verticalCenter: parent.verticalCenter
             Switch {
                 objectName: "enableSwitch"

@@ -1,7 +1,6 @@
 import QtQuick
 import "."
 
-// A small borderless button with a drawn glyph ("remove" is an x). Only hover gives it a surface.
 Rectangle {
     id: button
     property string glyph: "remove"
@@ -26,7 +25,8 @@ Rectangle {
             c.lineWidth = 1.5
             c.lineCap = "round"
             if (button.glyph === "remove") {
-                c.beginPath(); c.moveTo(1, 1); c.lineTo(9, 9); c.moveTo(9, 1); c.lineTo(1, 9); c.stroke()
+                c.beginPath(); c.moveTo(1.5, 1.5); c.lineTo(8.5, 8.5)
+                c.moveTo(8.5, 1.5); c.lineTo(1.5, 8.5); c.stroke()
             }
         }
     }

@@ -41,16 +41,16 @@ class ResultRowModel:
 
 @dataclass(frozen=True)
 class PaletteLayoutMetrics:
-    row_height: int = 52
-    row_gap: int = 3
-    row_radius: int = 12
-    row_pad_x: int = 8
-    row_pad_y: int = 6
-    icon_size: int = 22
-    type_badge_height: int = 18
-    type_badge_radius: int = 10
+    row_height: int = 34
+    row_gap: int = 0
+    row_radius: int = 0
+    row_pad_x: int = 0
+    row_pad_y: int = 0
+    icon_size: int = 16
+    type_badge_height: int = 16
+    type_badge_radius: int = 0
     chip_height: int = 26
-    chip_radius: int = 13
-    chip_pad_x: int = 12
-    results_outer_pad: int = 6
+    chip_radius: int = 0
+    chip_pad_x: int = 8
+    results_outer_pad: int = 4
     max_visible_rows: int = 7

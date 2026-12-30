@@ -1,7 +1,6 @@
 import QtQuick
 import "."
 
-// A text button on the app window's surfaces; `primary` gets the accent.
 Rectangle {
     id: button
     property string text
@@ -9,12 +8,13 @@ Rectangle {
     signal clicked()
 
     implicitWidth: label.implicitWidth + 2 * Theme.spaceLg
-    implicitHeight: 30
+    implicitHeight: 28
     width: implicitWidth
     height: implicitHeight
-    radius: Theme.radiusSm + 1
+    radius: Theme.radiusMd
     color: primary ? (area.containsMouse ? Qt.lighter(Theme.accent, 1.1) : Theme.accent)
                    : (area.containsMouse ? Theme.surfaceOverlay : Theme.surfaceRaised)
+    border.width: 1
     border.color: primary ? Theme.accent : (activeFocus ? Theme.accent : Theme.border)
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
@@ -24,8 +24,8 @@ Rectangle {
         id: label
         anchors.centerIn: parent
         text: button.text
-        color: button.primary ? "white" : Theme.text
-        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody; font.weight: Font.Medium
+        color: button.primary ? "#0B0C0F" : Theme.text
+        font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody; font.weight: Font.DemiBold
     }
     MouseArea {
         id: area

@@ -17,40 +17,48 @@ Item {
             text: i18n.t("aliases_add") + i18n.retranslate
             onClicked: aliases.add_alias()
         }
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - addButton.width - parent.spacing
-            wrapMode: Text.WordWrap
-            text: i18n.t("aliases_hint") + i18n.retranslate
-            color: Theme.textFaint
-            font.family: Theme.fontFamily; font.pixelSize: Theme.sizeCaption
-        }
     }
 
     Rectangle {
         y: toolbar.height + Theme.spaceMd
         width: parent.width
-        height: parent.height - y - summary.height - Theme.spaceMd
-        radius: Theme.radiusMd
+        height: list.count > 0
+                ? (parent.height - y - summary.height - Theme.spaceMd)
+                : Math.min(200, parent.height - y - summary.height - Theme.spaceMd)
+        radius: Theme.radiusLg
         color: Theme.surfaceRaised
-        border.color: Theme.border
+        border.width: 1
+        border.color: Theme.borderSubtle
 
         ListView {
             id: list
             objectName: "aliasList"
             anchors.fill: parent
-            anchors.margins: Theme.spaceXs
+            anchors.margins: Theme.spaceSm
             clip: true
             model: aliases.model
             boundsBehavior: Flickable.StopAtBounds
             delegate: AliasRow {}
         }
-        Text {
+
+        Column {
             anchors.centerIn: parent
             visible: list.count === 0
-            text: i18n.t("aliases_empty") + i18n.retranslate
-            color: Theme.textFaint
-            font.family: Theme.fontFamily; font.pixelSize: Theme.sizeBody
+            spacing: Theme.spaceSm
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: i18n.t("aliases_empty") + i18n.retranslate
+                color: Theme.text
+                font.family: Theme.displayFamily
+                font.pixelSize: Theme.sizeTitle
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: i18n.t("aliases_hint") + i18n.retranslate
+                color: Theme.textFaint
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.sizeCaption
+            }
         }
     }
 

@@ -299,6 +299,22 @@ class AdapterServerTests(unittest.TestCase):
         self.assertEqual(self.adapter.poll_status(self.adapter.execute({"type": "generic_item", "genericKey": "color_matte"})), "error_not_supported")
         self.assertEqual(self.adapter.poll_status(self.adapter.execute({"type": "project_item", "name": "x"})), "error_tree_path_required")
 
+    def test_insertions_use_overwrite_mode_to_avoid_rippling_timeline(self):
+        plugin = self.connect_plugin()
+        self.assertTrue(plugin.acknowledged)
+        self.adapter.execute({"type": "project_item", "name": "Clip", "treePath": "\\Proj\\Clip"})
+        self.adapter.execute({"type": "generic_item", "genericKey": "adjustment_layer"})
+        self.adapter.execute({
+            "type": "generic_item",
+            "genericKey": "adjustment_layer",
+            "baselineItemIds": ["1"],
+            "expectedName": "Adjustment Layer_1920x1080",
+        })
+        self.adapter.execute({"type": "favorite_item", "name": "Fav.mov", "favoriteType": "media", "mediaPath": "D:/Fav.mov"})
+        self.assertTrue(wait_until(lambda: len(plugin.requests_of("timeline.insertProjectItem")) == 4))
+        for req in plugin.requests_of("timeline.insertProjectItem"):
+            self.assertEqual(req["payload"].get("editMode"), "OVERWRITE")
+
     def test_a_slow_import_is_not_reported_as_no_response_after_five_seconds(self):
         plugin = self.connect_plugin()
         self.assertTrue(plugin.acknowledged)

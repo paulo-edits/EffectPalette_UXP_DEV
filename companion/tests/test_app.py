@@ -447,15 +447,15 @@ class PremiereOnlyShortcutTests(unittest.TestCase):
 
     def test_premiere_only_shortcuts_are_probed_then_released(self):
         self._start()
-        self.assertEqual(self.user32.held, {1, 3, 102})
+        self.assertEqual(self.user32.held, {1, 102})
         self.assertEqual(self.listener.failed_custom_entry_indexes(), (1,))
 
     def test_they_are_held_only_while_premiere_is_in_front(self):
         self._start()
         self.listener._arm_premiere_shortcuts(self.user32, True)
-        self.assertEqual(self.user32.held, {1, 3, 100, 102})  # 101 was refused: never armed
+        self.assertEqual(self.user32.held, {1, 100, 102})  # 101 was refused: never armed
         self.listener._arm_premiere_shortcuts(self.user32, False)
-        self.assertEqual(self.user32.held, {1, 3, 102})
+        self.assertEqual(self.user32.held, {1, 102})
 
     def test_premiere_process_names(self):
         self.assertTrue(app.is_premiere_process_name("Adobe Premiere Pro.exe"))
@@ -596,7 +596,7 @@ class DiagnosticsTests(unittest.TestCase):
             with mock.patch.object(app, "SETTINGS_FILE", settings_path):
                 self.assertEqual(
                     app.load_core_shortcuts(),
-                    {"paletteShortcut": "Ctrl+Space", "quitShortcut": "Ctrl+Q"},
+                    {"paletteShortcut": "Ctrl+Space", "quitShortcut": ""},
                 )
                 app.save_core_shortcuts(palette_shortcut="Ctrl+Shift+P", quit_shortcut="")
                 self.assertEqual(

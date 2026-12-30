@@ -2,21 +2,17 @@ import QtQuick
 import QtQuick.Controls
 import "."
 
-// A status strip rather than a footer: it exists only while an apply has something to
-// say ("Applying...", "Applied", "Select a clip first") and collapses otherwise. The key
-// hints and the result count it used to carry were removed as noise.
+// Status strip: completely hidden unless an apply action has something to report.
 Item {
     id: control
 
     property string status: ""
     property bool busy: false
-    // Named applyPhase, not applyState: `applyState` is the context property holding
-    // the ApplyController, and shadowing it here would make the binding ambiguous.
     property string applyPhase: "idle"
 
     readonly property bool shown: status.length > 0
 
-    implicitHeight: shown ? 32 : 0
+    implicitHeight: shown ? 28 : 0
     clip: true
 
     Behavior on implicitHeight {
@@ -28,7 +24,7 @@ Item {
         anchors.top: parent.top
         width: parent.width
         height: 1
-        color: Theme.border
+        color: Theme.borderSubtle
     }
 
     Text {
@@ -54,7 +50,7 @@ Item {
 
     ProgressBar {
         id: progress
-        width: 72
+        width: 64
         anchors.right: parent.right
         anchors.rightMargin: Theme.spaceLg
         anchors.verticalCenter: parent.verticalCenter

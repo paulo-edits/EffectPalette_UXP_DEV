@@ -1,13 +1,35 @@
 import QtQuick
 import "."
 
-// A group of setting rows on a raised surface.
-Rectangle {
+// Clean titled settings group on a subtle elevated surface.
+Column {
+    id: card
+    property string title: ""
     default property alias rows: rowsColumn.data
+
     width: parent ? parent.width : 0
-    height: rowsColumn.implicitHeight
-    radius: Theme.radiusMd
-    color: Theme.surfaceRaised
-    border.color: Theme.border
-    Column { id: rowsColumn; width: parent.width }
+    spacing: Theme.spaceSm
+
+    Text {
+        visible: card.title.length > 0
+        leftPadding: 2
+        text: card.title
+        color: Theme.textMuted
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.sizeCaption
+        font.weight: Font.DemiBold
+    }
+
+    Rectangle {
+        width: parent.width
+        height: rowsColumn.implicitHeight
+        radius: Theme.radiusLg
+        color: Theme.surfaceRaised
+        border.width: 1
+        border.color: Theme.borderSubtle
+        Column {
+            id: rowsColumn
+            width: parent.width
+        }
+    }
 }

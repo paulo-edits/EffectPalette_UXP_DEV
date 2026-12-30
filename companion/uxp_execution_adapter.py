@@ -868,7 +868,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             # the currently selected clip's track (falling back to the first available track from
             # there), matching host.jsx's _resolveInsertionTracks - sending an explicit 0 here
             # would override that and always insert on track 0 regardless of selection.
-            payload = {"treePath": tree_path, "editMode": "INSERT"}
+            payload = {"treePath": tree_path, "editMode": "OVERWRITE"}
             requested_display_name = None
         elif effect_type == "generic_item":
             generic_key = str(effect.get("genericKey") or "").strip()
@@ -885,14 +885,14 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                     "genericKey": generic_key,
                     "baselineItemIds": list(baseline_ids),
                     "expectedName": str(effect.get("expectedName") or ""),
-                    "editMode": "INSERT",
+                    "editMode": "OVERWRITE",
                 }
             else:
                 if generic_key not in _GENERIC_ITEM_KEYS_WITH_UXP_TEMPLATE:
                     self._pending[request_id] = {"status": "error_not_supported"}
                     return timestamp
                 action_type = "timeline.insertProjectItem"
-                payload = {"genericKey": generic_key, "editMode": "INSERT"}
+                payload = {"genericKey": generic_key, "editMode": "OVERWRITE"}
             requested_display_name = None
         elif effect_type == "favorite_item":
             if not str(effect.get("name") or "").strip():
@@ -907,7 +907,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                     "sequenceID": effect.get("sequenceID", ""),
                     "sourceProjectPath": effect.get("sourceProjectPath", ""),
                 },
-                "editMode": "INSERT",
+                "editMode": "OVERWRITE",
             }
             requested_display_name = None
         else:
@@ -939,7 +939,7 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         })
         return timestamp
 
-    def check_track_availability(self, generic_key: str = "") -> float:
+    def check_track_availability(self, generic_key: str = "", tree_path: str = "", favorite_name: str = "") -> float:
         """Read-only pre-flight before an insertion-family effect: does a free Timeline track
         already exist for whatever media kind(s) this item needs? Same request/poll bookkeeping as
         execute() (reuses _pending/poll_status/last_response_data), just not shaped as a user-facing
@@ -954,11 +954,16 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             self._pending[request_id] = {"status": "error_not_connected"}
             return timestamp
         self._pending[request_id] = {"status": "pending", "sent_at": timestamp}
+        payload = {"genericKey": generic_key}
+        if tree_path:
+            payload["treePath"] = tree_path
+        if favorite_name:
+            payload["favoriteName"] = favorite_name
         self._send({
             "schemaVersion": 1,
             "type": "timeline.checkTrackAvailability",
             "requestId": request_id,
-            "payload": {"genericKey": generic_key},
+            "payload": payload,
         })
         return timestamp
 
@@ -1152,8 +1157,8 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         audio_tracks = {item.get("trackIndex") for item in items if item.get("isAudio")}
         return len(audio_tracks) > 1
 
-    def selected_clip_count(self, timeout_ms: int = 800) -> int | None:
-        """How many clips are currently selected in the active Timeline, or None on failure."""
+    def selected_clip_info(self, timeout_ms: int = 800) -> tuple[int | None, int | None]:
+        """Return `(selected_count, first_duration_ticks)` for the active Timeline, or `(None, None)` on failure."""
         data = self._blocking_request(
             "diagnostics.read",
             "adapter-selection-count-check",
@@ -1161,15 +1166,37 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
             payload={"include": ["selection"]},
         )
         if data is None:
-            return None
+            return None, None
         selection = data.get("timelineSelection") or {}
+        items = selection.get("items") or []
+        count: int | None = None
         if "count" in selection and selection["count"] is not None:
             try:
-                return int(selection["count"])
+                count = int(selection["count"])
             except (TypeError, ValueError):
-                pass
-        items = selection.get("items") or []
-        return len(items)
+                count = None
+        if count is None:
+            count = len(items)
+        duration_ticks: int | None = None
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            raw_seconds = entry.get("durationSeconds")
+            if raw_seconds is None:
+                continue
+            try:
+                seconds = float(raw_seconds)
+            except (TypeError, ValueError):
+                continue
+            if seconds > 0:
+                duration_ticks = int(round(seconds * 254016000000))
+                break
+        return count, duration_ticks
+
+    def selected_clip_count(self, timeout_ms: int = 800) -> int | None:
+        """How many clips are currently selected in the active Timeline, or None on failure."""
+        count, _ = self.selected_clip_info(timeout_ms=timeout_ms)
+        return count
 
     def snapshot_sequence_guids(self, timeout_ms: int = 1500) -> list[str] | None:
         """GUIDs of every sequence in the project right now - taken before a native (keystroke)
@@ -1237,6 +1264,6 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                 "genericKey": str(generic_key or ""),
                 "baselineItemIds": list(baseline_item_ids),
                 "expectedName": str(expected_name or ""),
-                "editMode": "INSERT",
+                "editMode": "OVERWRITE",
             },
         )

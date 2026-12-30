@@ -3,77 +3,71 @@ import QtQuick
 
 QtObject {
     // ---- surfaces -------------------------------------------------------------
-    readonly property color surface:        "#0D0C14"
-    readonly property color surfaceRaised:  "#151420"
-    readonly property color surfaceOverlay: "#1C1B2B"
-    readonly property color border:         "#2A2A35"
+    readonly property color surface:        "#101114"
+    readonly property color surfaceRaised:  "#15161A"
+    readonly property color surfaceOverlay: "#1D1F26"
+    readonly property color border:         "#262831"
+    readonly property color borderSubtle:   "#1D1F26"
 
     // ---- text -----------------------------------------------------------------
-    readonly property color text:      "#E8E8F0"
-    readonly property color textMuted: "#88889B"
-    readonly property color textFaint: "#5E5E70"
+    readonly property color text:      "#F2F4F7"
+    readonly property color textMuted: "#8E94A0"
+    readonly property color textFaint: "#5E6470"
 
     // ---- semantic -------------------------------------------------------------
-    readonly property color accent:  "#7278F0"
-    readonly property color success: "#3DD68C"
-    readonly property color warning: "#F5A623"
-    readonly property color offline: "#7E8698"
-    readonly property color danger:  "#F06A6A"
+    readonly property color accent:  "#38BDF8"
+    readonly property color success: "#34D399"
+    readonly property color warning: "#FBBF24"
+    readonly property color offline: "#717784"
+    readonly property color danger:  "#F87171"
 
     // ---- spacing scale --------------------------------------------------------
     readonly property int spaceXs: 4
-    readonly property int spaceSm: 8
-    readonly property int spaceMd: 12
-    readonly property int spaceLg: 16
-    readonly property int spaceXl: 24
+    readonly property int spaceSm: 6
+    readonly property int spaceMd: 10
+    readonly property int spaceLg: 14
+    readonly property int spaceXl: 20
 
     // ---- controls -------------------------------------------------------------
-    readonly property int iconButtonSize: 28
+    readonly property int iconButtonSize: 24
 
-    // ---- radii ----------------------------------------------------------------
-    readonly property int radiusSm:   6
-    readonly property int radiusMd:   10
-    readonly property int radiusLg:   16
-    readonly property int radiusPill: 999
+    // ---- radii (tight crisp corners, not pill-round and not harsh 0px) --------
+    readonly property int radiusSm:   4
+    readonly property int radiusMd:   5
+    readonly property int radiusLg:   8
+    readonly property int radiusPill: 6
 
     // ---- elevation ------------------------------------------------------------
-    // Drawn in QML, never by DWM: a DWM shadow spans the whole native window and shows
-    // up at once, before the content has faded in. blur + offset must fit the margin.
-    readonly property int   shadowMargin:  24
-    readonly property int   shadowBlur:    20
-    readonly property int   shadowOffsetY: 4
+    readonly property int   shadowMargin:  20
+    readonly property int   shadowBlur:    18
+    readonly property int   shadowOffsetY: 5
     readonly property color shadowColor:   "#8C000000"
 
-    // ---- type -----------------------------------------------------------------
-    readonly property string fontFamily: "Google Sans Flex"
+    // ---- type (Cal Sans display + Google Sans Flex body; zero monospace) ------
+    readonly property string displayFamily: "Cal Sans"
+    readonly property string fontFamily:    "Google Sans Flex"
     readonly property int sizeCaption: 11
-    readonly property int sizeSmall:   12
-    readonly property int sizeBody:    13
-    readonly property int sizeInput:   18
-    readonly property int sizeTitle:   15
-    readonly property int sizeDisplay: 20
+    readonly property int sizeSmall:   11
+    readonly property int sizeBody:    12
+    readonly property int sizeInput:   15
+    readonly property int sizeTitle:   14
+    readonly property int sizeDisplay: 18
 
-    // ---- motion ---------------------------------------------------------------
-    // Every animation references these. No magic numbers in components.
-    readonly property int durFast: 120
-    readonly property int durBase: 180
-    readonly property int durSlow: 260
+    // ---- motion (short fluid ~90-130ms) ---------------------------------------
+    readonly property int durFast: 90
+    readonly property int durBase: 130
+    readonly property int durSlow: 190
     readonly property int easeStandard:  Easing.OutCubic
     readonly property int easeDecel:     Easing.OutQuint
     readonly property int easeOvershoot: Easing.OutBack
     readonly property int easeAccel:     Easing.InCubic
 
-    // How far the palette travels as it slides in on open and out on close.
-    readonly property int slideDistance: 12
+    readonly property int slideDistance: 8
 
-    // Mirrors the user's "Use interface animations" preference. Every Behavior and
-    // Transition gates on this.
     property bool animationsEnabled: true
 
-    // The selection tint for an item colour: the item's hue at a fixed saturation and
-    // lightness, so a pale pastel (the preset lavender) reads as clearly as a vivid one.
     function selectionTint(c, alpha) {
         const achromatic = c.hslHue < 0
-        return Qt.hsla(achromatic ? 0 : c.hslHue, achromatic ? 0 : 0.65, 0.66, alpha)
+        return Qt.hsla(achromatic ? 0 : c.hslHue, achromatic ? 0 : 0.72, 0.62, alpha)
     }
 }

@@ -625,16 +625,62 @@ def synthesize_trackitem_xml(
     if primary_type == 2 and target_duration_ticks and target_duration_ticks > 0:
         in_ticks = max(0, out_ticks - target_duration_ticks)
 
-    dur_ticks = max(TICKS_PER_SECOND, out_ticks - in_ticks)
+    dur_ticks = max(1, out_ticks - in_ticks)
     media_duration = max(10973491200000000, out_ticks + 10 * TICKS_PER_SECOND)
 
     video_xml = ""
     if video_entries:
+        # Partition into intrinsic (Motion/Opacity/Time Remapping) and standard video FX.
+        # Real Premiere Pro 27 clipboard XML (`PProAE/Exchange/TrackItem`) stores standard video
+        # effects bottom-to-top in BOTH `VideoComponentChain` (`Index=0..N`) AND `ObjectID` /
+        # document order, while assigning `<Component><ID>` top-to-bottom (lowest ID = top effect
+        # in Effect Controls, highest ID = bottom effect).
+        intrinsic_entries: list[tuple[ET.Element, ET.Element]] = []
+        fx_entries: list[tuple[ET.Element, ET.Element]] = []
+        for fp, comp in video_entries:
+            mn = (comp.findtext("MatchName") or fp.findtext("FilterMatchName") or "").strip()
+            mn_low = mn.lower()
+            if mn == "AE.ADBE Motion" or mn == "AE.ADBE Opacity" or "time remap" in mn_low or "timeremap" in mn_low:
+                intrinsic_entries.append((fp, comp))
+            else:
+                fx_entries.append((fp, comp))
+        clone_order = intrinsic_entries + list(reversed(fx_entries))
+
         tpl_root = ET.fromstring(template_xml if template_xml is not None else _get_trackitem_template_xml())
-        pairs, cloned_elements = _clone_subgraphs_into_template(tpl_root, by_id, video_entries)
+        pairs, cloned_elements = _clone_subgraphs_into_template(tpl_root, by_id, clone_order)
+        cloned_by_oid = {
+            el.attrib["ObjectID"]: el for el in cloned_elements if "ObjectID" in el.attrib
+        }
         video_refs: list[str] = []
+        # Assign Component/ID in Effect Controls top-to-bottom order (lowest ID = top-most FX).
+        # Build filter_names in original `.prfpset` order so callers/logs match the preset.
+        id_assign_order = pairs[: len(intrinsic_entries)] + list(reversed(pairs[len(intrinsic_entries) :]))
         comp_id_counter = 10
-        for fp, cloned_comp, new_oid in pairs:
+
+        def _assign_subcomponent_ids(comp_el: ET.Element, visited: set[str]) -> None:
+            nonlocal comp_id_counter
+            sub_container = comp_el.find("SubComponents")
+            if sub_container is None:
+                return
+            for sub_ref_el in sub_container.findall("SubComponent"):
+                sub_oid = sub_ref_el.attrib.get("ObjectRef", "")
+                if not sub_oid or sub_oid in visited:
+                    continue
+                visited.add(sub_oid)
+                sub_el = cloned_by_oid.get(sub_oid)
+                if sub_el is None:
+                    continue
+                sub_inner = sub_el.find("Component")
+                if sub_inner is not None:
+                    sub_id_el = sub_inner.find("ID")
+                    if sub_id_el is None:
+                        sub_id_el = ET.SubElement(sub_inner, "ID")
+                    sub_id_el.text = str(comp_id_counter)
+                    comp_id_counter += 1
+                _assign_subcomponent_ids(sub_el, visited)
+
+        visited_sub_oids: set[str] = set()
+        for fp, cloned_comp, _new_oid in id_assign_order:
             comp_inner = cloned_comp.find("Component")
             if comp_inner is not None:
                 id_el = comp_inner.find("ID")
@@ -642,9 +688,7 @@ def synthesize_trackitem_xml(
                     id_el = ET.SubElement(comp_inner, "ID")
                 id_el.text = str(comp_id_counter)
                 comp_id_counter += 1
-                disp = (comp_inner.findtext("DisplayName") or "").strip()
-            else:
-                disp = ""
+            _assign_subcomponent_ids(cloned_comp, visited_sub_oids)
 
             match_name = (
                 cloned_comp.findtext("MatchName")
@@ -665,8 +709,14 @@ def synthesize_trackitem_xml(
                 has_video_fx = True
                 video_fx_count += 1
 
-            filter_names.append(disp or match_name or "?")
-            video_refs.append(new_oid)
+        for fp, comp in video_entries:
+            ci = comp.find("Component")
+            disp = (ci.findtext("DisplayName") or "").strip() if ci is not None else ""
+            mn = (comp.findtext("MatchName") or fp.findtext("FilterMatchName") or "").strip()
+            filter_names.append(disp or mn or "?")
+
+        # VideoComponentChain Components follow `clone_order` (intrinsic first, FX bottom-to-top).
+        video_refs = [new_oid for _fp, _comp, new_oid in pairs]
 
         for el in cloned_elements:
             if el.tag == "ArbVideoComponentParam":

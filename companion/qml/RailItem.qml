@@ -1,7 +1,7 @@
 import QtQuick
 import "."
 
-// One section in the rail: its icon with the name underneath, so no hover is needed.
+// Compact top-bar navigation tab: crisp geometric icon + label.
 Rectangle {
     id: item
     property string kind
@@ -9,28 +9,39 @@ Rectangle {
     property bool active: false
     signal clicked()
 
-    width: 64; height: 54; radius: Theme.radiusSm + 2
-    color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
+    width: row.implicitWidth + 18
+    height: 26
+    radius: Theme.radiusMd
+    color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
          : area.containsMouse ? Theme.surfaceOverlay : "transparent"
+    border.width: 1
+    border.color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.32) : "transparent"
 
     Behavior on color {
         enabled: Theme.animationsEnabled
         ColorAnimation { duration: Theme.durFast }
     }
 
-    AppIcon {
-        kind: item.kind
-        tint: item.active ? "#B9BCFA" : Theme.textMuted
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 9
+    Row {
+        id: row
+        anchors.centerIn: parent
+        spacing: 6
+
+        AppIcon {
+            anchors.verticalCenter: parent.verticalCenter
+            kind: item.kind
+            tint: item.active ? Theme.accent : Theme.textMuted
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: item.label
+            color: item.active ? Theme.text : Theme.textMuted
+            font.family: item.active ? Theme.displayFamily : Theme.fontFamily
+            font.pixelSize: Theme.sizeBody
+            font.weight: item.active ? Font.Normal : Font.Medium
+        }
     }
-    Text {
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 31
-        text: item.label
-        color: item.active ? Theme.text : Theme.textMuted
-        font.family: Theme.fontFamily; font.pixelSize: 10; font.weight: Font.Medium
-    }
+
     MouseArea {
         id: area
         anchors.fill: parent
