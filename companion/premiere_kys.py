@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+import neutron_env
+
 LABEL_COLOR_COUNT = 16
 REQUIRED_PREMIERE_COMMANDS = tuple(
     ["cmd.clip.nestify"]
@@ -41,7 +43,11 @@ def _xml_bool(value: str | None) -> bool:
 
 
 def _default_premiere_root() -> Path:
-    return Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents" / "Adobe" / "Premiere Pro"
+    roots = neutron_env.premiere_documents_roots()
+    for root in roots:
+        if root.exists():
+            return root
+    return roots[0] if roots else Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents" / "Adobe" / "Premiere Pro"
 
 
 def _major_version(version: str | None) -> str | None:

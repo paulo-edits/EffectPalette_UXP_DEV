@@ -27,6 +27,7 @@ except ImportError:
 import app_log
 import combos
 import frecency
+import neutron_env
 import settings_io
 from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
@@ -76,9 +77,11 @@ except ImportError:
 try:
     import pygetwindow as gw
     HAS_PYGETWINDOW = True
-except ImportError:
+except (ImportError, NotImplementedError, Exception):
+    gw = None
     HAS_PYGETWINDOW = False
-    print("[Aviso] pygetwindow nao instalado - usando foco nativo do Windows quando disponivel")
+    if os.name == "nt":
+        print("[Aviso] pygetwindow indisponivel neste sistema - usando foco nativo quando disponivel")
 
 try:
     from PIL import Image, ImageDraw
@@ -95,11 +98,12 @@ except Exception:
     HAS_TRAY = False
 
 try:
-    from PySide6 import QtCore, QtGui, QtWidgets
+    from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
     HAS_QT = True
 except Exception:
     QtCore = None
     QtGui = None
+    QtNetwork = None
     QtWidgets = None
     HAS_QT = False
 
@@ -176,7 +180,7 @@ APP_ICON_PNG = ASSETS_DIR / "fx_palette.png"
 
 # ─── Language / i18n ──────────────────────────────────────────────────────────
 
-SETTINGS_FILE = APPDATA / "Adobe" / "CEP" / "extensions" / "EffectPalette" / "settings.json"
+SETTINGS_FILE = neutron_env.settings_file_path()
 SUPPORTED_LANGUAGES = ("en", "pt")
 DEFAULT_NEST_BIN = "Nested Clips"
 DEFAULT_NEST_PREFIX = "FXN-"
@@ -457,8 +461,15 @@ def resolve_alias_query(query: str, entries: list[dict] | None = None) -> str:
         resolved = aliases[normalized]
 
 
+def _linux_autostart_file() -> Path:
+    xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return xdg_config / "autostart" / "fxpalette.desktop"
+
+
 def startup_registry_enabled() -> bool:
-    if not IS_WINDOWS or winreg is None:
+    if not IS_WINDOWS:
+        return _linux_autostart_file().is_file()
+    if winreg is None:
         return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
@@ -469,7 +480,40 @@ def startup_registry_enabled() -> bool:
 
 
 def set_startup_registry_enabled(enabled: bool) -> bool:
-    if not IS_WINDOWS or winreg is None:
+    if not IS_WINDOWS:
+        desktop_file = _linux_autostart_file()
+        try:
+            if enabled:
+                desktop_file.parent.mkdir(parents=True, exist_ok=True)
+                python_bin = Path(os.path.abspath(sys.executable))
+                app_script = Path(__file__).resolve()
+                icon_path = ASSETS_DIR / "fx_palette.png"
+                if getattr(sys, "frozen", False):
+                    exec_line = f'"{python_bin}"'
+                else:
+                    import shlex
+                    exec_line = " ".join(shlex.quote(p) for p in (str(python_bin), str(app_script)))
+                desktop_file.write_text(
+                    "\n".join([
+                        "[Desktop Entry]",
+                        "Type=Application",
+                        "Name=FX.palette",
+                        "Comment=Floating search palette for Adobe Premiere Pro (Neutron)",
+                        f"Exec={exec_line}",
+                        f"Icon={icon_path}",
+                        "Terminal=false",
+                        "StartupNotify=false",
+                        "X-GNOME-Autostart-enabled=true",
+                        "",
+                    ]),
+                    encoding="utf-8",
+                )
+            else:
+                desktop_file.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+    if winreg is None:
         return False
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
@@ -556,9 +600,10 @@ STRINGS: dict[str, dict[str, str]] = {
                              "pt": "Curvas de keyframe mais fiéis, um pouco mais lento"},
     "status_no_selected_clips": {"en": "Select at least one clip in the Timeline",
                                  "pt": "Selecione pelo menos um clipe na Timeline"},
-    "settings_startup": {"en": "Start with Windows", "pt": "Iniciar com o Windows"},
-    "settings_startup_failed": {"en": "Windows didn't allow this change.",
-                                "pt": "O Windows não permitiu esta mudança."},
+    "settings_startup": {"en": "Start with Windows" if neutron_env.IS_WINDOWS else "Start on login",
+                         "pt": "Iniciar com o Windows" if neutron_env.IS_WINDOWS else "Iniciar com o sistema"},
+    "settings_startup_failed": {"en": "Windows didn't allow this change." if neutron_env.IS_WINDOWS else "The system didn't allow this change.",
+                                "pt": "O Windows não permitiu esta mudança." if neutron_env.IS_WINDOWS else "O sistema não permitiu esta mudança."},
     "settings_palette_shortcut": {"en": "Open the palette", "pt": "Abrir a paleta"},
     "settings_palette_shortcut_hint": {"en": "Global shortcut, works over Premiere",
                                        "pt": "Atalho global, funciona sobre o Premiere"},
@@ -612,8 +657,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "shortcuts_reserved_quit": {"en": "quitting FX.palette", "pt": "encerrar o FX.palette"},
     "shortcuts_duplicate": {"en": "{shortcut} is already used by “{name}”.", "pt": "{shortcut} já é usado por “{name}”."},
     "shortcuts_premiere_conflict": {"en": "Also a Premiere shortcut: {commands}", "pt": "Também é atalho do Premiere: {commands}"},
-    "shortcuts_register_failed": {"en": "Windows didn't accept this shortcut. Another app may be using it.",
-                                  "pt": "O Windows não aceitou este atalho. Outro app pode estar usando."},
+    "shortcuts_register_failed": {"en": "Windows didn't accept this shortcut. Another app may be using it." if neutron_env.IS_WINDOWS else "The system didn't accept this shortcut. Another app may be using it.",
+                                  "pt": "O Windows não aceitou este atalho. Outro app pode estar usando." if neutron_env.IS_WINDOWS else "O sistema não aceitou este atalho. Outro app pode estar usando."},
     "aliases_add": {"en": "Add alias", "pt": "Adicionar alias"},
     "aliases_hint": {"en": "Type the alias, then pick what it stands for.",
                      "pt": "Digite o alias e escolha o que ele representa."},
@@ -650,7 +695,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "diag_uxp_connected": {"en": "Connected on port {port}", "pt": "Conectado na porta {port}"},
     "diag_uxp_listening": {"en": "Waiting for the plugin", "pt": "Aguardando o plugin"},
     "diag_uxp_not_started": {"en": "Transport not started", "pt": "Transporte não iniciado"},
-    "diag_uxp_transport_fix": {"en": "Load the FX.palette plugin in Premiere (UDT: Load & Watch).", "pt": "Carregue o plugin FX.palette no Premiere (UDT: Load & Watch)."},
+    "diag_uxp_transport_fix": {"en": "Load the FX.palette plugin in Premiere (UDT: Load & Watch)." if neutron_env.IS_WINDOWS else "Install/enable the FX.palette plugin in Premiere via Neutron/Collider and restart Premiere.",
+                               "pt": "Carregue o plugin FX.palette no Premiere (UDT: Load & Watch)." if neutron_env.IS_WINDOWS else "Instale/ative o plugin FX.palette no Premiere via Neutron/Collider e reinicie o Premiere."},
     "diag_shortcut_profile": {"en": "Premiere shortcut profile", "pt": "Perfil de atalhos do Premiere"},
     "diag_shortcut_profile_fix": {"en": "Open Premiere and save a keyboard shortcut profile.", "pt": "Abra o Premiere e salve um perfil de atalhos."},
     "diag_premiere_bindings": {"en": "Premiere bindings (Nest, Labels, Add Tracks)",
@@ -670,7 +716,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "diag_bindings_failed": {"en": "Could not update the keyboard profile: {error}",
                              "pt": "Não foi possível atualizar o perfil de atalhos: {error}"},
     "diag_global_shortcuts": {"en": "Shortcuts", "pt": "Atalhos"},
-    "diag_shortcuts_details": {"en": "{count} custom · {refused} refused by Windows", "pt": "{count} personalizados · {refused} recusados pelo Windows"},
+    "diag_shortcuts_details": {"en": "{count} custom · {refused} refused by Windows" if neutron_env.IS_WINDOWS else "{count} custom · {refused} refused by system",
+                               "pt": "{count} personalizados · {refused} recusados pelo Windows" if neutron_env.IS_WINDOWS else "{count} personalizados · {refused} recusados pelo sistema"},
     "diag_global_shortcuts_fix": {"en": "Review the shortcuts marked in red.", "pt": "Revise os atalhos marcados em vermelho."},
     "diag_executor": {"en": "Premiere executor", "pt": "Executor do Premiere"},
     "diag_executor_fix": {"en": "The UXP plugin must be loaded in Premiere for actions to run.", "pt": "O plugin UXP precisa estar carregado no Premiere para executar ações."},
@@ -820,8 +867,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "settings_exported_ok": {"en": "Settings exported to {path}", "pt": "Configurações exportadas para {path}"},
     "settings_imported_ok": {"en": "Settings imported and applied.", "pt": "Configurações importadas e aplicadas."},
     "settings_backup_failed": {"en": "Backup error: {error}", "pt": "Erro no backup: {error}"},
-    "kys_assistant_title": {"en": "Premiere keyboard profile (.kys) assistant",
-                            "pt": "Assistente de perfil de teclado (.kys) do Premiere"},
+    "kys_assistant_title": {"en": "Premiere .kys assistant",
+                            "pt": "Assistente .kys do Premiere"},
     "kys_assistant_summary": {"en": "{bound}/{total} internal commands bound",
                               "pt": "{bound}/{total} comandos internos vinculados"},
     "kys_assistant_no_profile": {"en": "No active .kys profile found",
@@ -873,7 +920,7 @@ def tr_category(cat: str) -> str:
     return entry.get(CURRENT_LANGUAGE) or entry.get("en") or cat
 
 WATCH_INTERVAL = 3.0
-APP_VERSION = "0.58.0"  # kept equal to manifest.json by test_app.AppVersionTests
+APP_VERSION = "0.58.1"  # kept equal to manifest.json by test_app.AppVersionTests
 PREMIERE_PROCESS_NAMES = (
     "Adobe Premiere Pro.exe",
 )
@@ -2695,7 +2742,13 @@ def collect_diagnostics(palette) -> list[dict]:
     specs = getattr(listener, "_specs", ())
     refused = len(getattr(listener, "_failed_spec_ids", ()))
     custom = sum(1 for spec in specs if spec.callback_name == "custom_action")
-    shortcuts_healthy = listener is not None and 1 in getattr(listener, "_registered_hotkey_ids", ()) and not refused
+    if IS_WINDOWS:
+        shortcuts_healthy = listener is not None and 1 in getattr(listener, "_registered_hotkey_ids", ()) and not refused
+    else:
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        kde_toggle = (xdg_data / "applications" / "fxpalette-global-toggle.desktop").is_file()
+        has_fallback = listener is not None and getattr(listener, "_fallback_hotkeys", None) is not None
+        shortcuts_healthy = (kde_toggle or has_fallback) and not refused
     executor_healthy = adapter.get("backend") == "uxp"
     presets_known_missing = adapter.get("backend") == "uxp" and adapter.get("preset_catalog_available") is False
 
@@ -2846,6 +2899,8 @@ def resolve_nest_mode(requested_mode: str, adapter=None) -> str:
     """
     if requested_mode in {"premiere", "api"}:
         return requested_mode
+    if not IS_WINDOWS:
+        return "api"
     if adapter is not None and hasattr(adapter, "has_multi_track_audio_selection"):
         if adapter.has_multi_track_audio_selection() is True:
             return "api"
@@ -2977,8 +3032,36 @@ def _premiere_process_via_tasklist() -> bool | None:
     return False
 
 
+def _premiere_process_via_proc() -> bool | None:
+    """Detect Adobe Premiere Pro.exe running under Neutron/Wine via /proc/<pid>/cmdline."""
+    if IS_WINDOWS:
+        return None
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return None
+    targets = tuple(name.lower() for name in PREMIERE_PROCESS_NAMES)
+    try:
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            cmdline = raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore").lower()
+            if any(target in cmdline for target in targets):
+                return True
+    except OSError:
+        return None
+    return False
+
+
 def premiere_process_is_running() -> bool | None:
     """Checks the Premiere process directly. Returns None if checks cannot run."""
+    if not IS_WINDOWS:
+        return _premiere_process_via_proc()
     toolhelp_running = _premiere_process_via_toolhelp()
     if toolhelp_running is not None:
         return toolhelp_running
@@ -3109,12 +3192,17 @@ def premiere_is_focused() -> bool:
         return False
 
 
+_WATCHED_MUTATION_EVENTS = frozenset({"created", "modified", "moved", "deleted"})
+
+
 class DataFilesChangeHandler(FileSystemEventHandler):
     def __init__(self, palette):
         self.palette = palette
 
     def on_any_event(self, event):
         if getattr(event, "is_directory", False):
+            return
+        if getattr(event, "event_type", "modified") not in _WATCHED_MUTATION_EVENTS:
             return
         for raw_path in (getattr(event, "src_path", ""), getattr(event, "dest_path", "")):
             if raw_path and Path(raw_path).name in WATCHED_DATA_FILES:
@@ -3129,6 +3217,8 @@ class PrfpsetFileChangeHandler(FileSystemEventHandler):
 
     def on_any_event(self, event):
         if getattr(event, "is_directory", False):
+            return
+        if getattr(event, "event_type", "modified") not in _WATCHED_MUTATION_EVENTS:
             return
         for raw_path in (getattr(event, "src_path", ""), getattr(event, "dest_path", "")):
             if raw_path and Path(raw_path).name.casefold() == self.target_filename:
@@ -3868,7 +3958,11 @@ class QtEffectPalette:
 
     def _choose_qt_font_family(self) -> str:
         families = set(QtGui.QFontDatabase.families())
-        return "Google Sans Flex" if "Google Sans Flex" in families else "Segoe UI"
+        if "Google Sans Flex" in families:
+            return "Google Sans Flex"
+        if IS_WINDOWS:
+            return "Segoe UI"
+        return "Noto Sans" if "Noto Sans" in families else ""
 
     def _refresh_list(self):
         self._search_job = None
@@ -4986,8 +5080,10 @@ class SystemTrayController:
     def __init__(self, palette: "QtEffectPalette"):
         self.palette = palette
         self.icon = None
+        self._qt_tray = None
+        self._qt_menu = None
         self._thread = None
-        self.available = HAS_TRAY
+        self.available = HAS_QT if not IS_WINDOWS else HAS_TRAY
 
     def _make_icon_image(self):
         if APP_ICON_PNG.exists():
@@ -5032,6 +5128,12 @@ class SystemTrayController:
 
     def notify(self, message: str) -> None:
         """A balloon from the tray icon, for what a shortcut could not do with no palette open."""
+        if self._qt_tray is not None:
+            try:
+                self._qt_tray.showMessage("FX.palette", message)
+            except Exception as exc:
+                app_log.log_exception("System tray notification failed", exc)
+            return
         if self.icon is None:
             return
         try:
@@ -5041,6 +5143,12 @@ class SystemTrayController:
 
     def refresh_menu(self):
         """Re-read the menu's labels (they are callables over tr())."""
+        if self._qt_tray is not None:
+            try:
+                self._rebuild_qt_menu()
+            except Exception:
+                pass
+            return
         if self.icon is not None:
             try:
                 self.icon.update_menu()
@@ -5056,7 +5164,73 @@ class SystemTrayController:
 
         self._run_on_ui(shutdown)
 
+    def _rebuild_qt_menu(self):
+        menu = QtWidgets.QMenu()
+        open_act = menu.addAction(tr("tray_open_palette"))
+        open_act.triggered.connect(lambda: self._show_palette())
+        toggle_act = menu.addAction(tr("tray_toggle_palette"))
+        toggle_act.triggered.connect(lambda: self._toggle_palette())
+        settings_act = menu.addAction(tr("tray_settings"))
+        settings_act.triggered.connect(lambda: self._show_settings())
+        hotkeys_act = menu.addAction(tr("tray_edit_hotkeys"))
+        hotkeys_act.triggered.connect(lambda: self._edit_hotkeys())
+        menu.addSeparator()
+        lang_menu = menu.addMenu(tr("tray_language"))
+        lang_group = QtGui.QActionGroup(lang_menu)
+        lang_group.setExclusive(True)
+        for code, label_key in (("en", "tray_language_en"), ("pt", "tray_language_pt")):
+            act = lang_menu.addAction(tr(label_key))
+            act.setCheckable(True)
+            act.setChecked(CURRENT_LANGUAGE == code)
+            act.triggered.connect(lambda _checked=False, c=code: self._set_language(c))
+            lang_group.addAction(act)
+        menu.addSeparator()
+        quit_act = menu.addAction(tr("tray_quit"))
+        quit_act.triggered.connect(lambda: self._quit())
+        old_menu = self._qt_menu
+        self._qt_menu = menu
+        if self._qt_tray is not None:
+            self._qt_tray.setContextMenu(menu)
+        if old_menu is not None:
+            old_menu.deleteLater()
+
+    def _on_qt_tray_activated(self, reason):
+        if reason in (
+            QtWidgets.QSystemTrayIcon.ActivationReason.Trigger,
+            QtWidgets.QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._toggle_palette()
+
+    def _start_qt_tray(self):
+        if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            app_log.log_warning("Qt system tray unavailable on this desktop")
+            self.available = False
+            return
+        if APP_ICON_PNG.exists():
+            tray_icon = QtGui.QIcon(str(APP_ICON_PNG))
+        else:
+            buf = QtCore.QBuffer()
+            buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+            self._draw_fallback_icon_image().save(buf, "PNG")
+            pix = QtGui.QPixmap()
+            pix.loadFromData(bytes(buf.data()))
+            tray_icon = QtGui.QIcon(pix)
+        tray = QtWidgets.QSystemTrayIcon(tray_icon, self.palette.app)
+        tray.setToolTip("FX.palette")
+        tray.activated.connect(self._on_qt_tray_activated)
+        self._qt_tray = tray
+        self._rebuild_qt_menu()
+        tray.show()
+
     def start(self):
+        if not IS_WINDOWS and HAS_QT:
+            try:
+                self._start_qt_tray()
+            except Exception as exc:
+                self.available = False
+                app_log.log_exception("Failed to start Qt system tray", exc)
+            return
+
         if not self.available:
             app_log.log_warning("System tray unavailable: pystray/Pillow not installed")
             return
@@ -5096,6 +5270,19 @@ class SystemTrayController:
             app_log.log_exception("Failed to start system tray", exc)
 
     def stop(self):
+        if self._qt_tray is not None:
+            try:
+                self._qt_tray.hide()
+                self._qt_tray.deleteLater()
+            except Exception:
+                pass
+            self._qt_tray = None
+        if self._qt_menu is not None:
+            try:
+                self._qt_menu.deleteLater()
+            except Exception:
+                pass
+            self._qt_menu = None
         if self.icon is None:
             return
         try:
@@ -5333,6 +5520,8 @@ class HotkeyListener:
             self._fallback_hotkeys = keyboard.GlobalHotKeys(self._fallback_bindings())
             self._fallback_hotkeys.start()
             print("[Hotkey] fallback pynput ativo")
+            if not IS_WINDOWS and os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
+                print("[Hotkey] Wayland detectado: para atalho global confiavel sobre o Premiere, use o atalho do KDE -> `scripts/install_linux_desktop.py` (fxpalette --toggle)")
         except Exception as exc:
             app_log.log_exception("pynput fallback hotkey backend failed", exc)
 
@@ -5432,6 +5621,99 @@ def run_smoke_test(report_path: Path) -> int:
     return 0 if not report["error"] and not report["qml_warnings"] else 1
 
 
+# --- Linux single-instance IPC (Wayland / KDE global shortcut bridge) ------------------
+
+_LINUX_CLI_COMMANDS = {
+    "--toggle": "toggle",
+    "--open": "open",
+    "--settings": "settings",
+    "--quit": "quit",
+}
+
+
+def parse_linux_cli_command(argv: list[str]) -> str | None:
+    for arg in argv[1:]:
+        if arg in _LINUX_CLI_COMMANDS:
+            return _LINUX_CLI_COMMANDS[arg]
+    return None
+
+
+def send_linux_control_command(command: str, timeout_ms: int = 350) -> bool:
+    """Send a control command to an already-running Linux companion instance."""
+    if IS_WINDOWS or QtNetwork is None:
+        return False
+    sock_path = neutron_env.control_socket_path()
+    socket = QtNetwork.QLocalSocket()
+    socket.connectToServer(sock_path)
+    if not socket.waitForConnected(timeout_ms):
+        return False
+    socket.write((command.strip() + "\n").encode("utf-8"))
+    socket.flush()
+    socket.waitForBytesWritten(timeout_ms)
+    socket.disconnectFromServer()
+    return True
+
+
+class LinuxControlServer:
+    """Single-instance Unix domain socket server allowing KDE/Wayland shortcuts to drive the app."""
+
+    def __init__(self, palette: "QtEffectPalette"):
+        self.palette = palette
+        self._server = None
+        self._socket_path = neutron_env.control_socket_path()
+
+    def start(self) -> bool:
+        if IS_WINDOWS or QtNetwork is None:
+            return True
+        # Remove stale socket left behind after an unclean exit.
+        QtNetwork.QLocalServer.removeServer(self._socket_path)
+        server = QtNetwork.QLocalServer()
+        if not server.listen(self._socket_path):
+            print(f"[IPC] Nao foi possivel abrir socket {self._socket_path}: {server.errorString()}")
+            return False
+        server.newConnection.connect(self._on_connection)
+        self._server = server
+        return True
+
+    def stop(self) -> None:
+        if self._server is None:
+            return
+        try:
+            self._server.close()
+        except Exception:
+            pass
+        try:
+            QtNetwork.QLocalServer.removeServer(self._socket_path)
+        except Exception:
+            pass
+        self._server = None
+
+    def _on_connection(self) -> None:
+        if self._server is None:
+            return
+        while self._server.hasPendingConnections():
+            conn = self._server.nextPendingConnection()
+            if conn is None:
+                continue
+            conn.readyRead.connect(lambda c=conn: self._handle_client(c))
+            conn.disconnected.connect(conn.deleteLater)
+
+    def _handle_client(self, conn) -> None:
+        raw = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip().lower()
+        if not raw:
+            return
+        cmd = raw.splitlines()[0].strip()
+        if cmd == "toggle":
+            self.palette.toggle()
+        elif cmd == "open":
+            self.palette.show()
+        elif cmd == "settings":
+            self.palette.show_app_window("general")
+        elif cmd == "quit":
+            self.palette.request_exit()
+        conn.disconnectFromServer()
+
+
 # --- Entry point -----------------------------------------------------------------------
 
 def main():
@@ -5442,6 +5724,15 @@ def main():
         index = sys.argv.index("--smoke-test")
         report = sys.argv[index + 1] if index + 1 < len(sys.argv) else str(DATA_DIR / "smoke_test.json")
         sys.exit(run_smoke_test(Path(report)))
+
+    cli_command = parse_linux_cli_command(sys.argv) if not IS_WINDOWS else None
+    if not IS_WINDOWS:
+        # Probe an existing Linux instance first (works for both --toggle/--quit and plain relaunch).
+        if send_linux_control_command(cli_command or "toggle"):
+            return
+        if cli_command == "quit":
+            return
+
     if not acquire_single_instance_lock():
         print("[App] FX.palette ja esta em execucao")
         return
@@ -5451,16 +5742,28 @@ def main():
     print("  Atalho     : Ctrl+Espaco")
     print("  Encerrar   : Ctrl+Q")
     print(f"  Catalogos  : {DATA_DIR}")
+    print(f"  Settings   : {SETTINGS_FILE}")
     print(f"  Transporte : ws://localhost:{TRANSPORT_PORT}")
+    if not IS_WINDOWS:
+        neutron_prefix = neutron_env.find_neutron_prefix()
+        print(f"  Neutron    : {neutron_prefix or '(nao detectado)'}")
     print("=" * 52)
 
     palette = create_palette()
+    control_server = LinuxControlServer(palette) if not IS_WINDOWS else None
+    if control_server is not None:
+        control_server.start()
     tray    = SystemTrayController(palette)
     palette.tray = tray
     hotkey  = HotkeyListener(palette)
     palette.hotkey_listener = hotkey
     hotkey.start()
     tray.start()
+
+    if cli_command in {"toggle", "open"}:
+        palette.root.after(150, palette.show)
+    elif cli_command == "settings":
+        palette.root.after(150, lambda: palette.show_app_window("general"))
 
     try:
         palette.run()
@@ -5470,6 +5773,8 @@ def main():
         app_log.log_exception("Unhandled app exception", exc)
         raise
     finally:
+        if control_server is not None:
+            control_server.stop()
         tray.stop()
         palette.shutdown()
         hotkey.stop()

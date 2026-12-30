@@ -12,7 +12,8 @@
     "localFileSystem": "fullAccess",
     "network": {
       "domains": [
-        "ws://localhost:58756"
+        "ws://localhost:58756",
+        "http://localhost:58757"
       ]
     }
   },

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import time
+import sys
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -96,7 +97,8 @@ class AppWindowShellTests(unittest.TestCase):
     def test_publishes_the_title_bar_geometry_for_the_native_chrome(self):
         self.assertEqual(self.window.property("chromeTitleHeight"), 40)
         self.assertEqual(self.window.property("chromeButtonWidth"), 46)
-        self.assertEqual(self._find("titleBar").height(), 40)
+        expected_title_height = 40 if sys.platform == "win32" else 0
+        self.assertEqual(self._find("titleBar").height(), expected_title_height)
 
     def test_rail_has_one_item_per_section(self):
         for name in ("general", "shortcuts", "aliases", "diagnostics"):

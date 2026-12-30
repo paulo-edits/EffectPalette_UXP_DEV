@@ -147,12 +147,13 @@ Column {
     Card {
         title: i18n.t("settings_group_premiere") + i18n.retranslate
         SettingRow {
+            visible: general.nativePresetApplyAvailable
             label: i18n.t("settings_native_preset_apply") + i18n.retranslate
             Switch { objectName: "nativePresetApplySwitch"; checked: general.nativePresetApply
                      onToggled: (on) => general.set_native_preset_apply(on) }
         }
         SettingRow {
-            divider: true
+            divider: general.nativePresetApplyAvailable
             label: i18n.t("settings_easing") + i18n.retranslate
             Switch { objectName: "easingSwitch"; checked: general.reconstructEasing
                      onToggled: (on) => general.set_reconstruct_easing(on) }

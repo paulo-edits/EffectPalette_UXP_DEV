@@ -13,6 +13,7 @@ Window {
     title: "FX.palette"
 
     // Published for window_chrome.hit_test, in logical px.
+    readonly property bool useCustomTitleBar: general.useCustomTitleBar !== false
     readonly property int chromeTitleHeight: 40
     readonly property int chromeButtonWidth: 46
     property bool maxButtonHovered: false
@@ -29,7 +30,8 @@ Window {
     Rectangle {
         id: titleBar
         objectName: "titleBar"
-        width: parent.width; height: win.chromeTitleHeight
+        visible: win.useCustomTitleBar
+        width: parent.width; height: win.useCustomTitleBar ? win.chromeTitleHeight : 0
         color: Theme.surfaceRaised
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderSubtle }
 

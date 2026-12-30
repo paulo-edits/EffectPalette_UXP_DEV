@@ -8,6 +8,7 @@ pattern as the palette's QueryServices. Changes apply immediately -- there is no
 from __future__ import annotations
 
 import json
+import sys
 from typing import Protocol
 
 from PySide6 import QtCore
@@ -144,6 +145,14 @@ class GeneralSettingsViewModel(QtCore.QObject):
     @QtCore.Property(bool, notify=nativePresetApplyChanged)
     def nativePresetApply(self) -> bool:
         return self._native_preset_apply
+
+    @QtCore.Property(bool, constant=True)
+    def nativePresetApplyAvailable(self) -> bool:
+        return sys.platform == "win32"
+
+    @QtCore.Property(bool, constant=True)
+    def useCustomTitleBar(self) -> bool:
+        return sys.platform == "win32"
 
     @QtCore.Property(bool, notify=startWithWindowsChanged)
     def startWithWindows(self) -> bool:

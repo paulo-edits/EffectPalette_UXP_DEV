@@ -23,11 +23,16 @@ import time
 from pathlib import Path
 
 from PySide6 import QtCore
-from PySide6.QtNetwork import QHostAddress
+from PySide6.QtNetwork import QHostAddress, QTcpServer
 from PySide6.QtWebSockets import QWebSocketServer
+from urllib.parse import parse_qs, urlparse
+
+import neutron_env
 
 
 TRANSPORT_PORT = 58756
+HTTP_TRANSPORT_PORT = 58757
+HTTP_POLL_TIMEOUT_MS = 20000
 TRANSPORT_TOKEN = "fxpalette-uxp-transport-v1-2eaf1cf6a94b4a5b8f0e3b7c9a5d6e21"
 
 # A connection has this long to say hello with the token, and only this many may be waiting to:
@@ -263,15 +268,25 @@ def _error_code_to_status(code) -> str:
 
 def find_all_prfpset_dirs() -> list[Path]:
     """Return every Premiere Profile-* directory that may hold an Effect Presets and Custom Items.prfpset."""
-    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
-    root = documents / "Adobe" / "Premiere Pro"
-    if not root.exists():
-        return []
-    try:
-        dirs = [p for p in root.glob("*/Profile-*") if p.is_dir()]
-        return sorted(dirs, key=lambda p: p.parent.name, reverse=True)
-    except OSError:
-        return []
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for root in neutron_env.premiere_documents_roots():
+        if not root.exists():
+            continue
+        try:
+            for p in root.glob("*/Profile-*"):
+                if not p.is_dir():
+                    continue
+                try:
+                    key = p.resolve()
+                except OSError:
+                    key = p
+                if key not in seen:
+                    seen.add(key)
+                    found.append(p)
+        except OSError:
+            continue
+    return sorted(found, key=lambda p: p.parent.name, reverse=True)
 
 
 def find_prfpset_file(preferred_version: str | None = None) -> Path | None:
@@ -280,20 +295,29 @@ def find_prfpset_file(preferred_version: str | None = None) -> Path | None:
     (Documents/Adobe/Premiere Pro/<version>/Profile-<name>/Effect Presets and Custom Items.prfpset).
     Done here, in Python, because the companion already has unrestricted filesystem access - the
     plugin only needs the exact path handed to it (manifest.json's "fullAccess" localFileSystem
-    permission lets it then read that one file directly, no native file picker required)."""
-    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
-    root = documents / "Adobe" / "Premiere Pro"
-    if not root.exists():
+    permission lets it then read that one file directly, no native file picker required).
+    On Linux with Neutron, discovers the profile inside the active Wine prefix."""
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    for root in neutron_env.premiere_documents_roots():
+        if not root.exists():
+            continue
+        try:
+            for path in root.glob("*/Profile-*/Effect Presets and Custom Items.prfpset"):
+                try:
+                    key = path.resolve()
+                except OSError:
+                    key = path
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(path)
+        except OSError:
+            continue
+    if not candidates:
         return None
     try:
-        candidates = sorted(
-            root.glob("*/Profile-*/Effect Presets and Custom Items.prfpset"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
+        candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     except OSError:
-        return None
-    if not candidates:
         return None
     if preferred_version:
         major = str(preferred_version).strip().split(".", 1)[0]
@@ -302,6 +326,88 @@ def find_prfpset_file(preferred_version: str | None = None) -> Path | None:
             if matched:
                 return matched[0]
     return candidates[0]
+
+
+class _HttpClientAdapter(QtCore.QObject):
+    """Minimal WebSocket-like adapter backed by HTTP long-polling (for Wine/Neutron UXP)."""
+
+    textMessageReceived = QtCore.Signal(str)
+    disconnected = QtCore.Signal()
+
+    def __init__(self, client_id: str, on_close):
+        super().__init__()
+        self.client_id = client_id
+        self._on_close = on_close
+        self._outbox: list[str] = []
+        self._poll_socket = None
+        self._poll_timer: QtCore.QTimer | None = None
+        self._closed = False
+
+    def _finish_poll(self, messages: list[str], status: str = "200 OK") -> None:
+        if self._poll_timer is not None:
+            self._poll_timer.stop()
+            self._poll_timer.deleteLater()
+            self._poll_timer = None
+        sock = self._poll_socket
+        self._poll_socket = None
+        if sock is None:
+            return
+        _write_http_json(sock, status, {"messages": messages})
+
+    def sendTextMessage(self, text: str) -> None:
+        if self._closed:
+            return
+        self._outbox.append(str(text))
+        if self._poll_socket is not None:
+            batch = self._outbox
+            self._outbox = []
+            self._finish_poll(batch)
+
+    def attach_poll(self, sock) -> None:
+        if self._closed:
+            _write_http_json(sock, "410 Gone", {"messages": []})
+            return
+        if self._poll_socket is not None:
+            self._finish_poll([])
+        if self._outbox:
+            batch = self._outbox
+            self._outbox = []
+            _write_http_json(sock, "200 OK", {"messages": batch})
+            return
+        self._poll_socket = sock
+        timer = QtCore.QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: self._finish_poll([]))
+        timer.start(HTTP_POLL_TIMEOUT_MS)
+        self._poll_timer = timer
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._finish_poll([])
+        self.disconnected.emit()
+        if callable(self._on_close):
+            self._on_close(self)
+
+
+def _write_http_json(sock, status: str, payload: dict) -> None:
+    try:
+        body = json.dumps(payload).encode("utf-8")
+        headers = (
+            f"HTTP/1.1 {status}\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: Content-Type\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        sock.write(headers + body)
+        sock.flush()
+        sock.disconnectFromHost()
+    except Exception:
+        pass
 
 
 class PremiereUxpExecutionAdapter(QtCore.QObject):
@@ -349,6 +455,18 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                 f"{self._server.errorString()}"
             )
         self._port = self._server.serverPort()  # port 0 (tests) resolves to whatever was bound
+        # Optional HTTP long-poll transport (port 58757) for runtimes such as Wine/Neutron where
+        # UXP's WebSocket fails because Windows.Networking.Sockets.MessageWebSocket is missing.
+        self._http_clients: dict[str, _HttpClientAdapter] = {}
+        self._http_buffers: dict[int, bytearray] = {}
+        self._http_server = QTcpServer(self)
+        self._http_server.newConnection.connect(self._on_http_connection)
+        http_port = HTTP_TRANSPORT_PORT if port == TRANSPORT_PORT else 0
+        if self._http_server.listen(QHostAddress.SpecialAddress.LocalHost, http_port):
+            self._http_port = self._http_server.serverPort()
+        else:
+            self._http_port = 0
+            print(f"[UXP adapter] HTTP fallback unavailable on port {http_port}: {self._http_server.errorString()}", flush=True)
 
     def _reset_connection_log_state(self):
         # "Only log on change" bookkeeping; reset per connection so the first response of a new
@@ -361,6 +479,122 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         self._favorites_sent_at = None
 
     # ---- connection lifecycle -------------------------------------------------
+
+    def _on_http_connection(self):
+        while self._http_server.hasPendingConnections():
+            sock = self._http_server.nextPendingConnection()
+            if sock is None:
+                continue
+            key = id(sock)
+            self._http_buffers[key] = bytearray()
+            sock.readyRead.connect(lambda s=sock, k=key: self._on_http_ready_read(s, k))
+            sock.disconnected.connect(lambda s=sock, k=key: self._on_http_disconnected(s, k))
+
+    def _on_http_disconnected(self, sock, key: int):
+        self._http_buffers.pop(key, None)
+        for client in list(self._http_clients.values()):
+            if client._poll_socket is sock:
+                client._poll_socket = None
+                if client._poll_timer is not None:
+                    client._poll_timer.stop()
+                    client._poll_timer.deleteLater()
+                    client._poll_timer = None
+        sock.deleteLater()
+
+    def _on_http_ready_read(self, sock, key: int):
+        buf = self._http_buffers.get(key)
+        if buf is None:
+            return
+        buf.extend(bytes(sock.readAll()))
+        header_end = buf.find(b"\r\n\r\n")
+        if header_end == -1:
+            return
+        header_text = bytes(buf[:header_end]).decode("iso-8859-1", errors="ignore")
+        lines = header_text.split("\r\n")
+        if not lines:
+            sock.disconnectFromHost()
+            return
+        parts = lines[0].split(" ", 2)
+        if len(parts) < 2:
+            sock.disconnectFromHost()
+            return
+        method, raw_target = parts[0].upper(), parts[1]
+        content_length = 0
+        for line in lines[1:]:
+            if line.lower().startswith("content-length:"):
+                try:
+                    content_length = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    content_length = 0
+        body_start = header_end + 4
+        if len(buf) - body_start < content_length:
+            return
+        body = bytes(buf[body_start:body_start + content_length]).decode("utf-8", errors="ignore")
+        self._http_buffers.pop(key, None)
+        self._handle_http_request(sock, method, raw_target, body)
+
+    def _remove_http_client(self, client: _HttpClientAdapter):
+        if self._http_clients.get(client.client_id) is client:
+            self._http_clients.pop(client.client_id, None)
+        self._on_disconnected(client)
+
+    def _handle_http_request(self, sock, method: str, raw_target: str, body: str):
+        if method == "OPTIONS":
+            _write_http_json(sock, "200 OK", {"ok": True})
+            return
+        parsed = urlparse(raw_target)
+        path = parsed.path
+        if method == "POST" and path == "/hello":
+            try:
+                msg = json.loads(body) if body else {}
+            except ValueError:
+                _write_http_json(sock, "400 Bad Request", {"ok": False})
+                return
+            if not isinstance(msg, dict) or msg.get("token") != TRANSPORT_TOKEN:
+                _write_http_json(sock, "403 Forbidden", {"ok": False})
+                return
+            client_id = str(msg.get("clientId") or "").strip()
+            if not client_id:
+                _write_http_json(sock, "400 Bad Request", {"ok": False})
+                return
+            client = _HttpClientAdapter(client_id, self._remove_http_client)
+            self._http_clients[client_id] = client
+            self._unauthenticated.append(client)
+            self._handle_hello(client, msg)
+            _write_http_json(sock, "200 OK", {"type": "hello-ack", "ok": True})
+            return
+        if method == "GET" and path == "/poll":
+            qs = parse_qs(parsed.query)
+            token = (qs.get("token") or [""])[0]
+            client_id = (qs.get("clientId") or [""])[0]
+            if token != TRANSPORT_TOKEN:
+                _write_http_json(sock, "403 Forbidden", {"messages": []})
+                return
+            client = self._http_clients.get(client_id)
+            if client is None or client is not self._client:
+                _write_http_json(sock, "410 Gone", {"messages": []})
+                return
+            client.attach_poll(sock)
+            return
+        if method == "POST" and path == "/message":
+            try:
+                envelope = json.loads(body) if body else {}
+            except ValueError:
+                _write_http_json(sock, "400 Bad Request", {"ok": False})
+                return
+            if not isinstance(envelope, dict) or envelope.get("token") != TRANSPORT_TOKEN:
+                _write_http_json(sock, "403 Forbidden", {"ok": False})
+                return
+            client_id = str(envelope.get("clientId") or "").strip()
+            client = self._http_clients.get(client_id)
+            payload = envelope.get("payload")
+            if client is not None and isinstance(payload, dict):
+                raw_payload = json.dumps(payload)
+                client.textMessageReceived.emit(raw_payload)
+                self._on_message(raw_payload, client)
+            _write_http_json(sock, "200 OK", {"ok": True})
+            return
+        _write_http_json(sock, "404 Not Found", {"ok": False})
 
     def _on_new_connection(self):
         socket = self._server.nextPendingConnection()
@@ -399,9 +633,11 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         self._favorites_timer.stop()
         self._project_items_timer.stop()
         self._reset_connection_log_state()
-        print("[UXP adapter] UXP plugin connected and authenticated over ws://localhost:"
-              f"{self._port}", flush=True)
-        self._send({"type": "hello-ack", "ok": True})
+        mode = "http" if isinstance(socket, _HttpClientAdapter) else "ws"
+        endpoint = f"http://localhost:{self._http_port}" if mode == "http" else f"ws://localhost:{self._port}"
+        print(f"[UXP adapter] UXP plugin connected and authenticated over {endpoint}", flush=True)
+        if mode == "ws":
+            self._send({"type": "hello-ack", "ok": True})
         self._request_catalogs()
         if previous is not None:
             # A plugin reload reconnects before the old socket has finished closing. Closing it
@@ -590,11 +826,13 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         if prfpset_path is not None:
             # readFromPath's response is shaped identically to catalog.effectPresets.read's, so
             # the same requestId/handler below covers both without any extra routing.
+            # On Linux with Neutron, translate the Linux path to the Wine Windows path Premiere UXP expects.
+            plugin_path = neutron_env.linux_to_wine_path(prfpset_path)
             self._send({
                 "schemaVersion": 1,
                 "type": "catalog.effectPresets.readFromPath",
                 "requestId": EFFECT_PRESET_CATALOG_REQUEST_ID,
-                "payload": {"path": str(prfpset_path)},
+                "payload": {"path": plugin_path},
             })
             return
         # No .prfpset found automatically (non-default install, or none exists yet) - fall back
@@ -899,13 +1137,19 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
                 self._pending[request_id] = {"status": "error_favorite_name_required"}
                 return timestamp
             action_type = "timeline.insertProjectItem"
+            media_path = str(effect.get("mediaPath", "") or "")
+            source_project_path = str(effect.get("sourceProjectPath", "") or "")
+            if media_path:
+                media_path = neutron_env.linux_to_wine_path(media_path)
+            if source_project_path:
+                source_project_path = neutron_env.linux_to_wine_path(source_project_path)
             payload = {
                 "favorite": {
                     "name": effect.get("name", ""),
                     "favoriteType": effect.get("favoriteType", ""),
-                    "mediaPath": effect.get("mediaPath", ""),
+                    "mediaPath": media_path,
                     "sequenceID": effect.get("sequenceID", ""),
-                    "sourceProjectPath": effect.get("sourceProjectPath", ""),
+                    "sourceProjectPath": source_project_path,
                 },
                 "editMode": "OVERWRITE",
             }
@@ -1057,10 +1301,15 @@ class PremiereUxpExecutionAdapter(QtCore.QObject):
         return status == "done"
 
     def diagnostics(self) -> dict:
+        is_http = isinstance(self._client, _HttpClientAdapter)
+        active_port = self._http_port if is_http and self._http_port else self._port
         return {
             "backend": self.backend_name,
-            "listening": self._server.isListening(),
-            "port": self._port,
+            "transport": "http" if is_http else "ws",
+            "listening": self._server.isListening() or self._http_server.isListening(),
+            "port": active_port,
+            "ws_port": self._port,
+            "http_port": self._http_port,
             "client_connected": self._client is not None,
             "authenticated": self._authenticated,
             "video_catalog_entries": len(self._video_match_names_by_display),

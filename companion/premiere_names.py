@@ -15,6 +15,8 @@ import os
 import re
 from pathlib import Path
 
+import neutron_env
+
 try:
     import winreg
 except ImportError:  # not Windows
@@ -34,7 +36,11 @@ def find_install_dir() -> Path | None:
             return install
     adobe = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Adobe"
     candidates = sorted(adobe.glob("Adobe Premiere Pro*"), reverse=True)
-    return next((path for path in candidates if (path / "Settings" / "EveScripts").is_dir()), None)
+    found = next((path for path in candidates if (path / "Settings" / "EveScripts").is_dir()), None)
+    if found is not None:
+        return found
+    neutron_installs = neutron_env.premiere_install_roots()
+    return neutron_installs[0] if neutron_installs else None
 
 
 def _registry_settings_paths() -> list[str]:

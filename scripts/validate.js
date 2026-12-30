@@ -26,7 +26,7 @@ expect(manifest.entrypoints.some((item) => item.type === "command" && item.id ==
 expect(!manifest.entrypoints.some((item) => item.type === "panel"), "the shipped manifest must not declare a panel entrypoint");
 // Stage 5 (TECHNICAL_PLAN.md) added one exact, allowlisted localhost network permission for the
 // optional companion transport; this check still fails on any other/extra permission appearing.
-const expectedNetworkDomains = ["ws://localhost:58756"];
+const expectedNetworkDomains = ["ws://localhost:58756", "http://localhost:58757"];
 expect(
   manifest.requiredPermissions &&
     Object.keys(manifest.requiredPermissions).length === 2 &&
