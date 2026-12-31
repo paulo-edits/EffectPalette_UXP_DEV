@@ -148,7 +148,7 @@ class GeneralSettingsViewModel(QtCore.QObject):
 
     @QtCore.Property(bool, constant=True)
     def nativePresetApplyAvailable(self) -> bool:
-        return sys.platform == "win32"
+        return True
 
     @QtCore.Property(bool, constant=True)
     def useCustomTitleBar(self) -> bool:

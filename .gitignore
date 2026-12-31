@@ -8,6 +8,7 @@ companion/data/uxp_favorites.json
 companion/data/uxp_effects.json
 companion/data/uxp_project_items.json
 companion/data/uxp_presets.json
+companion/data/custom_favorites.json
 
 # Written by scripts/configure_premiere_shortcuts.ps1 - machine-specific run log.
 companion/data/premiere_shortcut_configuration.log

@@ -28,6 +28,7 @@ import app_log
 import combos
 import frecency
 import neutron_env
+import neutron_win32
 import settings_io
 from models import MatchInfo, ResultRowModel, SearchResultSet
 from palette_view_models import ApplyController, PaletteViewModel
@@ -1375,7 +1376,14 @@ def load_premiere_shortcut_conflicts() -> dict[tuple[int, int], tuple[str, ...]]
 
 
 def send_native_shortcut(shortcut: PremiereCommandShortcut) -> bool:
-    if not IS_WINDOWS or USER32 is None:
+    if not IS_WINDOWS:
+        return neutron_win32.send_premiere_key(
+            shortcut.vk,
+            ctrl=bool(shortcut.ctrl),
+            alt=bool(shortcut.alt),
+            shift=bool(shortcut.shift),
+        )
+    if USER32 is None:
         return False
 
     keyeventf_extendedkey = 0x0001
@@ -1743,6 +1751,20 @@ def schedule_native_add_tracks_dialog(palette, premiere_hwnd: int, *, need_video
     shortcut, _shortcut_file = find_premiere_command_shortcut("cmd.sequence.addtracks")
     if shortcut is None:
         on_done(False)
+        return
+    if not IS_WINDOWS:
+        def _worker():
+            ok = neutron_win32.run_add_tracks_dialog(
+                shortcut.vk,
+                ctrl=bool(shortcut.ctrl),
+                alt=bool(shortcut.alt),
+                shift=bool(shortcut.shift),
+                need_video=need_video,
+                need_audio=need_audio,
+            )
+            print(f"[AddTracks/Neutron] ok={ok} need_video={need_video} need_audio={need_audio}", flush=True)
+            palette.root.post(lambda: on_done(ok))
+        threading.Thread(target=_worker, daemon=True).start()
         return
     premiere_process_id = native_window_process_id(premiere_hwnd)
     if premiere_process_id is None:
@@ -3879,6 +3901,8 @@ class QtEffectPalette:
         self.native_preset_applicator = NativePresetApplicator() if NativePresetApplicator is not None else None
         if self.native_preset_apply_enabled and warmup_preset_cache is not None and not os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             warmup_preset_cache()
+        if not IS_WINDOWS and not os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            neutron_win32.warmup_helper()
         self.is_open = False
         self._search_job = None
         self._data_refresh_job = None
@@ -4123,18 +4147,120 @@ class QtEffectPalette:
             self._begin_apply_with_track_check(effect)
             return
         if effect.get("type") == "preset" and self._can_apply_preset_natively():
-            self._begin_native_preset_apply(effect)
+            if IS_WINDOWS:
+                self._begin_native_preset_apply(effect)
+            else:
+                self._begin_neutron_native_preset_apply(effect)
             return
         self._dispatch_apply(effect)
 
     def _can_apply_preset_natively(self) -> bool:
+        if not getattr(self, "native_preset_apply_enabled", True):
+            return False
+        if not IS_WINDOWS:
+            return neutron_env.find_neutron_prefix() is not None
         return bool(
-            IS_WINDOWS
-            and getattr(self, "native_preset_apply_enabled", True)
-            and getattr(self, "native_preset_applicator", None) is not None
+            getattr(self, "native_preset_applicator", None) is not None
             and self.window_controller is not None
             and self.window_controller.previous_handle
         )
+
+    def _begin_neutron_native_preset_apply(self, effect: dict) -> None:
+        """Apply a preset natively on Linux+Neutron via OleSetClipboard XML + Paste Attributes."""
+        import native_preset_apply as npa
+
+        preset_name = str(effect.get("name") or "").strip()
+        preset_category = str(effect.get("category") or "").strip()
+        adapter = getattr(self, "execution_adapter", None)
+        preferred_version = getattr(adapter, "host_version", None) if adapter is not None else None
+
+        selected_count = None
+        target_duration_ticks = None
+        if adapter is not None and hasattr(adapter, "selected_clip_info"):
+            try:
+                selected_count, target_duration_ticks = adapter.selected_clip_info(timeout_ms=700)
+            except Exception:
+                selected_count = None
+                target_duration_ticks = None
+
+        if selected_count == 0:
+            self._set_apply_busy(False)
+            msg = tr("status_no_selected_clips")
+            self.view_model.set_status_override(msg)
+            self._notify_if_closed(f"{preset_name}: {msg}" if preset_name else msg)
+            return
+
+        if self.is_open:
+            self.hide()
+            try:
+                self.window.hide()
+                self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            except Exception:
+                pass
+
+        shortcut, _ = find_premiere_command_shortcut("cmd.edit.pasteattributes")
+        if shortcut is None:
+            shortcut = PremiereCommandShortcut(vk=0x56, ctrl=True, alt=True)
+
+        def worker() -> None:
+            ok = False
+            try:
+                idx = npa.get_prfpset_index(preferred_version=preferred_version)
+                entry = idx.lookup(preset_name, preset_category) if idx is not None else None
+                synth = (
+                    npa.synthesize_trackitem_xml(
+                        idx.by_id,
+                        entry.filter_preset_ids,
+                        entry.name,
+                        entry.category,
+                        target_duration_ticks=target_duration_ticks,
+                        match_clip_duration=True,
+                    )
+                    if (idx is not None and entry is not None)
+                    else None
+                )
+                if synth is not None:
+                    xml_payloads = [p for p in (synth.xml_text, synth.audio_xml_text) if p]
+                    ok = True
+                    for xml_text in xml_payloads:
+                        res = neutron_win32.paste_attributes_xml(
+                            xml_text.encode("utf-8"),
+                            vk=shortcut.vk,
+                            ctrl=bool(shortcut.ctrl),
+                            alt=bool(shortcut.alt),
+                            shift=bool(shortcut.shift),
+                            wait_dialog_ms=2500,
+                            auto_enter=True,
+                        )
+                        if not res.get("ok"):
+                            print(f"[NativePreset/Neutron] {preset_name}: {res}", flush=True)
+                            ok = False
+                            break
+            except Exception as exc:
+                print(f"[NativePreset/Neutron] EXCEPTION: {exc!r}", flush=True)
+                app_log.log_exception("Neutron native preset apply failed", exc)
+                ok = False
+
+            def finish():
+                if ok:
+                    record_item_usage(effect)
+                    if self._combo_queue:
+                        self._advance_combo_queue()
+                        return
+                    self._set_apply_busy(False)
+                    done_msg = tr("status_applied", name=preset_name)
+                    self.view_model.set_status_override(done_msg)
+                    self._notify_if_closed(done_msg)
+                    return
+                # Seamless fallback to UXP preset reconstruction.
+                self._dispatch_apply(effect)
+
+            self.root.post(finish)
+
+        if IS_WINDOWS:
+            threading.Thread(target=worker, daemon=True).start()
+        else:
+            self.root.after(CLOSE_ANIMATION_MS + 20, lambda: threading.Thread(target=worker, daemon=True).start())
 
     def _begin_native_preset_apply(self, effect: dict) -> None:
         """Apply a preset natively via Premiere's Paste Attributes clipboard XML; fall back to UXP."""
@@ -4230,7 +4356,10 @@ class QtEffectPalette:
 
             self.root.post(finish)
 
-        threading.Thread(target=worker, daemon=True).start()
+        if IS_WINDOWS:
+            threading.Thread(target=worker, daemon=True).start()
+        else:
+            self.root.after(CLOSE_ANIMATION_MS + 20, lambda: threading.Thread(target=worker, daemon=True).start())
 
     def _begin_apply_with_track_check(self, effect: dict):
         """Pre-flight a free Timeline track; drive Premiere's own "Add Tracks..." dialog first if needed."""
@@ -4259,12 +4388,17 @@ class QtEffectPalette:
             need_video = bool(data.get("needsVideo")) and not bool(data.get("videoAvailable", True))
             need_audio = bool(data.get("needsAudio")) and not bool(data.get("audioAvailable", True))
             premiere_hwnd = self.window_controller.previous_handle
-            if (need_video or need_audio) and premiere_hwnd:
+            if (need_video or need_audio) and (premiere_hwnd or not IS_WINDOWS):
                 self.view_model.set_status_override(tr("status_creating_track"))
-                # The palette still holds OS focus here - force it onto Premiere first so the
-                # native shortcut actually reaches it, with a short delay for Windows to
-                # complete the switch before the shortcut is sent.
-                activate_window_handle_native(premiere_hwnd)
+                if IS_WINDOWS:
+                    activate_window_handle_native(premiere_hwnd)
+                elif self.is_open:
+                    self.hide()
+                    try:
+                        self.window.hide()
+                        self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+                    except Exception:
+                        pass
                 self.root.after(80, lambda: schedule_native_add_tracks_dialog(
                     self, premiere_hwnd, need_video=need_video, need_audio=need_audio,
                     on_done=lambda _confirmed: self._dispatch_apply(effect),
@@ -4673,6 +4807,28 @@ class QtEffectPalette:
             message = tr("status_label_shortcut_unavailable")
             self.view_model.set_status_override(message)
             self._notify_if_closed(message)
+            return True
+        if not IS_WINDOWS:
+            if not neutron_env.find_neutron_prefix():
+                message = tr("status_premiere_window_unavailable")
+                self.view_model.set_status_override(message)
+                self._notify_if_closed(message)
+                return True
+            self.hide()
+            record_item_usage(effect)
+
+            def send_via_neutron():
+                threading.Thread(
+                    target=lambda: neutron_win32.send_premiere_key(
+                        shortcut.vk,
+                        ctrl=bool(shortcut.ctrl),
+                        alt=bool(shortcut.alt),
+                        shift=bool(shortcut.shift),
+                    ),
+                    daemon=True,
+                ).start()
+
+            self.root.after(CLOSE_ANIMATION_MS + 60, send_via_neutron)
             return True
         premiere_hwnd = self.window_controller.previous_handle
         if not premiere_hwnd:

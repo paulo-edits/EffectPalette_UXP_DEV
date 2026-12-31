@@ -442,9 +442,6 @@ def get_prfpset_index(
 
 def warmup_preset_cache(preferred_version: str | None = None) -> None:
     """Parse and cache the active `.prfpset` in a daemon thread so the first apply is instant."""
-    if not IS_WINDOWS:
-        return
-
     def _run() -> None:
         try:
             get_prfpset_index(preferred_version=preferred_version)
@@ -550,6 +547,7 @@ def synthesize_trackitem_xml(
     category: str = "",
     template_xml: str | None = None,
     target_duration_ticks: int | None = None,
+    match_clip_duration: bool = False,
 ) -> SynthesizedPreset | None:
     """Clone a preset's Video and/or Audio filter subgraph(s) into `PProAE/Exchange/TrackItem` XML.
 
@@ -624,6 +622,10 @@ def synthesize_trackitem_xml(
     # aligns exactly with the target clip's out point when pasted with Scale Attribute Times OFF.
     if primary_type == 2 and target_duration_ticks and target_duration_ticks > 0:
         in_ticks = max(0, out_ticks - target_duration_ticks)
+    elif match_clip_duration and primary_type == 1 and target_duration_ticks and target_duration_ticks > 0:
+        # Match source clip duration to target clip duration so Paste Attributes applies a 1.0x
+        # time scale even when "Scale Attribute Times" cannot be toggled off (e.g. Wine/DXVK).
+        out_ticks = in_ticks + target_duration_ticks
 
     dur_ticks = max(1, out_ticks - in_ticks)
     media_duration = max(10973491200000000, out_ticks + 10 * TICKS_PER_SECOND)
