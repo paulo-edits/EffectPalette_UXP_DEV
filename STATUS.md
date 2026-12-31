@@ -150,3 +150,13 @@ A read-only audit of the whole repository, then the fixes it turned up. Details 
   "Repeat last action" were removed on 2026-09-11. See `TECHNICAL_PLAN.md` (last slices),
   `docs/superpowers/plans/2026-09-08-qml-palette.md` and
   `docs/superpowers/specs/2026-09-07-companion-qml-ui-rewrite-design.md`.
+
+## Linux + Neutron support (`feat/linux-neutron`, 2026-12-30)
+
+Native Linux PySide6/QML companion paired with Premiere Pro 27.0 running under
+[Neutron](https://github.com/Nico-LaFoucate/Neutron) (`neutron-wine 11.10-278`, KDE Plasma Wayland):
+automatic HTTP long-poll fallback (`http://localhost:58757`), XDG settings/autostart, native Qt
+tray icon, KDE global shortcut (`Ctrl+Space`), and a persistent `winegcc` Win32 helper (`serve`
+mode, ~0.52 ms roundtrip) for Labels, Add Tracks…, and native `Paste Attributes`
+(`OleSetClipboard` + `match_clip_duration=True`). See [`docs/LINUX_NEUTRON.md`](docs/LINUX_NEUTRON.md)
+for the full setup guide, host-tested matrix, and known differences.
